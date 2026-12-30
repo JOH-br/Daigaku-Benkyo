@@ -1,0 +1,17 @@
+{
+  "name": "daigaku-benkyo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Daigaku no Benkyo (Estudo da Faculdade) — Plataforma gamificada estilo Duolingo para PDFs universitarios com Professor 3D",
+  "scripts": {
+    "install:all": "npm install && npm --prefix server install && npm --prefix client install",
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "dev": "concurrently -n server,client -c amber,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
+    "build": "npm --prefix client run build",
+    "start": "npm --prefix server start"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

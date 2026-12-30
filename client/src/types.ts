@@ -1,0 +1,225 @@
+export type Difficulty = 'basica' | 'mediana' | 'dificil';
+
+export type ProfessorExpression =
+  | 'idle'
+  | 'thinking'
+  | 'correct'
+  | 'correct_hard'
+  | 'wrong'
+  | 'wrong_silly'
+  | 'timeout'
+  | 'celebrating';
+
+export interface TeachingCard {
+  title: string;
+  content: string;
+  keyTakeaway: string;
+}
+
+export interface Question {
+  id: string;
+  difficulty: Difficulty;
+  timerSeconds: number;
+  prompt: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  pageRef: string;
+  professorQuipCorrect: string;
+  professorQuipHard: string;
+  professorQuipWrong: string;
+  professorQuipSilly: string;
+}
+
+export interface Lesson {
+  id: string;
+  order: number;
+  type: 'lesson' | 'review' | 'boss';
+  title: string;
+  description: string;
+  pageRef: string;
+  xpReward: number;
+  teachings: TeachingCard[];
+  questions: Question[];
+  completed: boolean;
+  bestScore: number;
+  stars: number;
+  attempts: number;
+}
+
+export interface Unit {
+  id: string;
+  number: number;
+  title: string;
+  subtitle: string;
+  pageStart: number;
+  pageEnd: number;
+  color: string;
+  lessons: Lesson[];
+}
+
+export interface PdfOutlineItem {
+  title: string;
+  page: number | null;
+  depth: number;
+}
+
+export interface Course {
+  id: string;
+  title: string;
+  fileName: string;
+  totalPages: number;
+  outline: PdfOutlineItem[];
+  lastGeneratedPage: number;
+  modelUsed?: string;
+  createdAt: string;
+  units: Unit[];
+}
+
+export interface CourseSummary {
+  id: string;
+  title: string;
+  fileName: string;
+  totalPages: number;
+  lastGeneratedPage: number;
+  unitsCount: number;
+  totalLessons: number;
+  completedLessons: number;
+  createdAt: string;
+}
+
+export interface Badge {
+  id: string;
+  title: string;
+  description: string;
+  icon: string;
+  color: string;
+  rarity: 'comum' | 'rara' | 'epica' | 'lendaria';
+  unlocked: boolean;
+  unlockedAt: string | null;
+}
+
+export interface Mission {
+  id: string;
+  title: string;
+  current: number;
+  target: number;
+  unit: string;
+  done: boolean;
+  xpBonus: number;
+}
+
+export interface TodayLog {
+  seconds: number;
+  xp: number;
+  lessonsCompleted: number;
+  questionsAnswered: number;
+  correct: number;
+  wrong: number;
+  sillyErrors: number;
+  hardCorrects: number;
+  timeouts: number;
+}
+
+export interface Profile {
+  xp: number;
+  level: number;
+  xpIntoLevel: number;
+  xpForNextLevel: number;
+  streak: number;
+  longestStreak: number;
+  lastStudyDate: string | null;
+  dailyGoalMinutes: number;
+  studyMode: 'free' | 'lives';
+  hearts: number;
+  maxHearts: number;
+  soundEnabled: boolean;
+  theme: 'dark' | 'light';
+  bestCombo: number;
+  activeCourseId: string | null;
+}
+
+export interface AppState {
+  geminiReady: boolean;
+  profile: Profile;
+  allowedGoals: number[];
+  today: TodayLog;
+  missions: Mission[];
+  badges: Badge[];
+  courses: CourseSummary[];
+}
+
+export interface LocalPdfInfo {
+  fileName: string;
+  title: string;
+  sizeBytes: number;
+  modifiedAt: string;
+}
+
+export interface InspectedPdf {
+  fileName: string;
+  title: string;
+  totalPages: number;
+  fileSizeBytes: number;
+  suggestedTitle: string | null;
+  outline: PdfOutlineItem[];
+  firstContentPage: number;
+  hasSelectableText: boolean;
+}
+
+export interface AnswerResponse {
+  correct: boolean;
+  correctIndex: number;
+  explanation: string;
+  expression: ProfessorExpression;
+  professorMessage: string;
+  isSilly: boolean;
+  isHard: boolean;
+  isFast: boolean;
+  xpEarned: number;
+  newCombo: number;
+  newlyUnlockedBadges: Badge[];
+  state: AppState;
+}
+
+export interface CompleteLessonResponse {
+  bonusXp: number;
+  stars: number;
+  scorePct: number;
+  allUnitDone: boolean;
+  newlyUnlockedBadges: Badge[];
+  course: Course;
+  state: AppState;
+}
+
+export interface StatsResponse {
+  days: Array<{
+    date: string;
+    label: string;
+    minutes: number;
+    xp: number;
+    correct: number;
+    wrong: number;
+    lessonsCompleted: number;
+  }>;
+  byDifficulty: Record<
+    Difficulty,
+    { total: number; correct: number; avgTime: number; accuracy: number }
+  >;
+  sillyTotal: number;
+  timeoutTotal: number;
+  totalAnswered: number;
+  recentMistakes: Array<{
+    id: string;
+    courseTitle: string;
+    lessonTitle: string;
+    difficulty: Difficulty;
+    isSilly: boolean;
+    timedOut: boolean;
+    prompt: string;
+    correctAnswer: string;
+    explanation: string;
+    pageRef: string;
+    timestamp: string;
+  }>;
+}

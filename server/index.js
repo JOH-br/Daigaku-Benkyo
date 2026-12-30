@@ -1,0 +1,705 @@
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import multer from 'multer';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+
+import {
+  ALLOWED_GOALS,
+  BADGE_CATALOG,
+  buildMissions,
+  checkGlobalBadges,
+  computeLevel,
+  getTodayLog,
+  loadDb,
+  refreshStreak,
+  registerStudyActivity,
+  saveDb,
+  serializeCourseSummary,
+  todayKey,
+  unlockBadge,
+} from './store.js';
+import { extractPagesRange, findMeaningfulChunk, inspectPdf } from './pdfService.js';
+import {
+  generateUnitFromPdfFile,
+  generateUnitFromText,
+  isGeminiConfigured,
+  uploadPdfToGeminiFiles,
+} from './geminiService.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const UPLOADS_DIR = path.join(__dirname, 'uploads');
+const CLIENT_DIST = path.join(PROJECT_ROOT, 'client', 'dist');
+
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
+  filename: (_req, file, cb) => {
+    const safeBase = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
+    cb(null, `${Date.now()}-${safeBase}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: { fileSize: 100 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype === 'application/pdf' || file.originalname.toLowerCase().endsWith('.pdf')) {
+      cb(null, true);
+    } else {
+      cb(new Error('Envie apenas arquivos PDF.'));
+    }
+  },
+});
+
+const app = express();
+app.use(cors());
+app.use(express.json({ limit: '5mb' }));
+
+function formatTitleFromFile(fileName) {
+  return path
+    .basename(fileName, path.extname(fileName))
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function buildStatePayload(db) {
+  refreshStreak(db);
+  const levelInfo = computeLevel(db.profile.xp);
+  const today = getTodayLog(db);
+  const badges = BADGE_CATALOG.map((b) => ({
+    ...b,
+    unlocked: Boolean(db.badges[b.id]),
+    unlockedAt: db.badges[b.id] || null,
+  }));
+
+  return {
+    geminiReady: isGeminiConfigured(),
+    profile: {
+      ...db.profile,
+      ...levelInfo,
+    },
+    allowedGoals: ALLOWED_GOALS,
+    today,
+    missions: buildMissions(db),
+    badges,
+    courses: db.courses.map(serializeCourseSummary),
+  };
+}
+
+function findLesson(db, courseId, lessonId) {
+  const course = db.courses.find((c) => c.id === courseId);
+  if (!course) return null;
+  for (const unit of course.units) {
+    const lesson = unit.lessons.find((l) => l.id === lessonId);
+    if (lesson) return { course, unit, lesson };
+  }
+  return null;
+}
+
+// ---------- HEALTH & STATE ----------
+
+app.get('/api/health', (_req, res) => {
+  res.json({
+    ok: true,
+    geminiReady: isGeminiConfigured(),
+    timestamp: new Date().toISOString(),
+  });
+});
+
+app.get('/api/state', (_req, res) => {
+  const db = loadDb();
+  res.json(buildStatePayload(db));
+});
+
+// ---------- LOCAL PDF DISCOVERY ----------
+
+app.get('/api/local-pdfs', (_req, res) => {
+  try {
+    const entries = fs.readdirSync(PROJECT_ROOT, { withFileTypes: true });
+    const pdfs = entries
+      .filter((e) => e.isFile() && e.name.toLowerCase().endsWith('.pdf'))
+      .map((e) => {
+        const fullPath = path.join(PROJECT_ROOT, e.name);
+        const stat = fs.statSync(fullPath);
+        return {
+          fileName: e.name,
+          title: formatTitleFromFile(e.name),
+          sizeBytes: stat.size,
+          modifiedAt: stat.mtime.toISOString(),
+        };
+      });
+    res.json({ pdfs });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/local-pdfs/inspect', async (req, res) => {
+  try {
+    const fileName = path.basename(String(req.body?.fileName || ''));
+    const fullPath = path.join(PROJECT_ROOT, fileName);
+    if (!fileName || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: 'PDF local não encontrado na pasta do projeto.' });
+    }
+    const info = await inspectPdf(fullPath);
+    res.json({ fileName, title: formatTitleFromFile(fileName), ...info });
+  } catch (err) {
+    console.error('[inspect]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ---------- COURSE CREATION & GENERATION ----------
+
+async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage, endPage, focusHint, existingGeminiFile }) {
+  const info = await inspectPdf(filePath);
+  const chunk =
+    startPage && endPage
+      ? await extractPagesRange(filePath, startPage, endPage)
+      : await findMeaningfulChunk(filePath, info.firstContentPage, 14);
+
+  // If the PDF has rich selectable text, use fast extracted text mode
+  if (chunk.text && chunk.text.trim().length >= 250) {
+    const res = await generateUnitFromText({
+      courseTitle,
+      unitNumber,
+      pageStart: chunk.actualStart,
+      pageEnd: chunk.actualEnd,
+      text: chunk.text,
+      focusHint,
+    });
+    return {
+      ...res,
+      info,
+      pageStart: chunk.actualStart,
+      pageEnd: chunk.actualEnd,
+      geminiFile: existingGeminiFile || null,
+      isScanned: false,
+    };
+  }
+
+  // Otherwise, automatically use Gemini Files API multimodal vision (handles scanned/image PDFs!)
+  const pageStart = startPage || info.firstContentPage || 1;
+  const pageEnd = endPage || Math.min(info.totalPages, pageStart + 11);
+
+  let geminiFile = existingGeminiFile || null;
+  if (!geminiFile?.uri) {
+    geminiFile = await uploadPdfToGeminiFiles(filePath, courseTitle);
+  }
+
+  try {
+    const res = await generateUnitFromPdfFile({
+      courseTitle,
+      unitNumber,
+      pageStart,
+      pageEnd,
+      fileUri: geminiFile.uri,
+      mimeType: geminiFile.mimeType || 'application/pdf',
+      focusHint,
+    });
+    return {
+      ...res,
+      info,
+      pageStart,
+      pageEnd,
+      geminiFile,
+      isScanned: true,
+    };
+  } catch (err) {
+    // Retry once with a fresh upload in case cached Gemini file expired (>48h)
+    if (existingGeminiFile?.uri) {
+      geminiFile = await uploadPdfToGeminiFiles(filePath, courseTitle);
+      const res = await generateUnitFromPdfFile({
+        courseTitle,
+        unitNumber,
+        pageStart,
+        pageEnd,
+        fileUri: geminiFile.uri,
+        mimeType: geminiFile.mimeType || 'application/pdf',
+        focusHint,
+      });
+      return { ...res, info, pageStart, pageEnd, geminiFile, isScanned: true };
+    }
+    throw err;
+  }
+}
+
+app.post('/api/courses/from-local', async (req, res) => {
+  try {
+    const fileName = path.basename(String(req.body?.fileName || ''));
+    const fullPath = path.join(PROJECT_ROOT, fileName);
+    if (!fileName || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: 'PDF local não encontrado.' });
+    }
+
+    const customTitle = String(req.body?.title || '').trim();
+    const startPage = req.body?.startPage ? Number(req.body.startPage) : null;
+    const endPage = req.body?.endPage ? Number(req.body.endPage) : null;
+    const focusHint = String(req.body?.focusHint || '').trim();
+    const title = customTitle || formatTitleFromFile(fileName);
+
+    const { unit, modelUsed, info, pageEnd, geminiFile, isScanned } = await generateUnitSmart({
+      filePath: fullPath,
+      courseTitle: title,
+      unitNumber: 1,
+      startPage,
+      endPage,
+      focusHint,
+    });
+
+    const db = loadDb();
+    const course = {
+      id: `course-${crypto.randomBytes(4).toString('hex')}`,
+      title,
+      fileName,
+      filePath: fullPath,
+      totalPages: info.totalPages,
+      outline: info.outline || [],
+      lastGeneratedPage: pageEnd,
+      modelUsed,
+      isScanned,
+      geminiFile,
+      createdAt: new Date().toISOString(),
+      units: [unit],
+    };
+
+    db.courses.unshift(course);
+    db.profile.activeCourseId = course.id;
+    const newlyUnlockedBadges = checkGlobalBadges(db);
+    saveDb();
+
+    res.json({ course, newlyUnlockedBadges, state: buildStatePayload(db) });
+  } catch (err) {
+    console.error('[from-local]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/courses/upload', upload.single('pdf'), async (req, res) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ error: 'Nenhum arquivo PDF recebido.' });
+    }
+    const fullPath = req.file.path;
+    const title = String(req.body?.title || '').trim() || formatTitleFromFile(req.file.originalname);
+    const startPage = req.body?.startPage ? Number(req.body.startPage) : null;
+    const endPage = req.body?.endPage ? Number(req.body.endPage) : null;
+
+    const { unit, modelUsed, info, pageEnd, geminiFile, isScanned } = await generateUnitSmart({
+      filePath: fullPath,
+      courseTitle: title,
+      unitNumber: 1,
+      startPage,
+      endPage,
+      focusHint: '',
+    });
+
+    const db = loadDb();
+    const course = {
+      id: `course-${crypto.randomBytes(4).toString('hex')}`,
+      title,
+      fileName: req.file.originalname,
+      filePath: fullPath,
+      totalPages: info.totalPages,
+      outline: info.outline || [],
+      lastGeneratedPage: pageEnd,
+      modelUsed,
+      isScanned,
+      geminiFile,
+      createdAt: new Date().toISOString(),
+      units: [unit],
+    };
+
+    db.courses.unshift(course);
+    db.profile.activeCourseId = course.id;
+    const newlyUnlockedBadges = checkGlobalBadges(db);
+    saveDb();
+
+    res.json({ course, newlyUnlockedBadges, state: buildStatePayload(db) });
+  } catch (err) {
+    console.error('[upload]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/courses/:id', (req, res) => {
+  const db = loadDb();
+  const course = db.courses.find((c) => c.id === req.params.id);
+  if (!course) return res.status(404).json({ error: 'Curso não encontrado.' });
+  res.json({ course });
+});
+
+app.post('/api/courses/:id/generate-unit', async (req, res) => {
+  try {
+    const db = loadDb();
+    const course = db.courses.find((c) => c.id === req.params.id);
+    if (!course) return res.status(404).json({ error: 'Curso não encontrado.' });
+    if (!course.filePath || !fs.existsSync(course.filePath)) {
+      return res.status(404).json({ error: 'Arquivo PDF original não está mais disponível no disco.' });
+    }
+
+    const nextStart = req.body?.startPage
+      ? Number(req.body.startPage)
+      : Math.min(course.totalPages, (course.lastGeneratedPage || 0) + 1);
+    const nextEnd = req.body?.endPage
+      ? Number(req.body.endPage)
+      : Math.min(course.totalPages, nextStart + 15);
+    const focusHint = String(req.body?.focusHint || '').trim();
+
+    if (nextStart > course.totalPages) {
+      return res.status(400).json({ error: 'Você já gerou trilhas até a última página deste PDF!' });
+    }
+
+    const unitNumber = course.units.length + 1;
+    const { unit, pageEnd, geminiFile, isScanned } = await generateUnitSmart({
+      filePath: course.filePath,
+      courseTitle: course.title,
+      unitNumber,
+      startPage: nextStart,
+      endPage: nextEnd,
+      focusHint,
+      existingGeminiFile: course.geminiFile,
+    });
+
+    course.units.push(unit);
+    if (geminiFile) course.geminiFile = geminiFile;
+    if (isScanned) course.isScanned = true;
+    if (pageEnd > (course.lastGeneratedPage || 0)) {
+      course.lastGeneratedPage = pageEnd;
+    }
+    saveDb();
+
+    res.json({ course, unit, state: buildStatePayload(db) });
+  } catch (err) {
+    console.error('[generate-unit]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/courses/:id', (req, res) => {
+  const db = loadDb();
+  const idx = db.courses.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Curso não encontrado.' });
+  db.courses.splice(idx, 1);
+  if (db.profile.activeCourseId === req.params.id) {
+    db.profile.activeCourseId = db.courses[0]?.id || null;
+  }
+  saveDb();
+  res.json({ state: buildStatePayload(db) });
+});
+
+// ---------- LESSONS, ANSWERS & GAMIFICATION ----------
+
+app.post('/api/lessons/:courseId/:lessonId/answer', (req, res) => {
+  const db = loadDb();
+  const found = findLesson(db, req.params.courseId, req.params.lessonId);
+  if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
+
+  const { questionId, selectedIndex, timedOut = false, timeSpent = 0, currentCombo = 0 } = req.body || {};
+  const question = found.lesson.questions.find((q) => q.id === questionId);
+  if (!question) return res.status(404).json({ error: 'Questão não encontrada.' });
+
+  const isCorrect = !timedOut && Number(selectedIndex) === question.correctIndex;
+  const isHard = question.difficulty === 'dificil';
+  const isSilly = !timedOut && !isCorrect && question.difficulty === 'basica';
+  const isFast = isCorrect && timeSpent > 0 && timeSpent <= question.timerSeconds * 0.35;
+
+  const today = getTodayLog(db);
+  today.questionsAnswered += 1;
+  registerStudyActivity(db);
+
+  let xpEarned = 0;
+  let newCombo = currentCombo;
+  let expression = 'idle';
+  let professorMessage = '';
+  const newlyUnlockedBadges = [];
+
+  if (isCorrect) {
+    today.correct += 1;
+    newCombo += 1;
+    if (newCombo > (db.profile.bestCombo || 0)) db.profile.bestCombo = newCombo;
+
+    const baseXp = question.difficulty === 'dificil' ? 35 : question.difficulty === 'mediana' ? 20 : 12;
+    const speedBonus = isFast ? 8 : 0;
+    const comboBonus = newCombo >= 3 ? Math.min(15, newCombo * 2) : 0;
+    xpEarned = baseXp + speedBonus + comboBonus;
+
+    db.profile.xp += xpEarned;
+    today.xp += xpEarned;
+
+    if (isHard) {
+      today.hardCorrects += 1;
+      expression = 'correct_hard';
+      professorMessage = question.professorQuipHard;
+      const b = unlockBadge(db, 'hard_master');
+      if (b) newlyUnlockedBadges.push(b);
+    } else if (newCombo >= 4) {
+      expression = 'correct_hard';
+      professorMessage = `${question.professorQuipCorrect} Sequência de ${newCombo} seguidas!`;
+    } else {
+      expression = 'correct';
+      professorMessage = question.professorQuipCorrect;
+    }
+
+    if (isFast) {
+      const b = unlockBadge(db, 'speed_scholar');
+      if (b) newlyUnlockedBadges.push(b);
+    }
+  } else if (timedOut) {
+    today.wrong += 1;
+    today.timeouts += 1;
+    newCombo = 0;
+    expression = 'timeout';
+    professorMessage = 'Acabou o tempo! Na prova o relógio não espera — vamos revisar esse conceito.';
+    if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+      db.profile.hearts -= 1;
+    }
+  } else {
+    today.wrong += 1;
+    newCombo = 0;
+    if (isSilly) {
+      today.sillyErrors += 1;
+      expression = 'wrong_silly';
+      professorMessage = question.professorQuipSilly;
+    } else {
+      expression = 'wrong';
+      professorMessage = question.professorQuipWrong;
+    }
+    if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+      db.profile.hearts -= 1;
+    }
+  }
+
+  db.questionHistory.unshift({
+    id: crypto.randomBytes(4).toString('hex'),
+    courseId: found.course.id,
+    courseTitle: found.course.title,
+    lessonId: found.lesson.id,
+    lessonTitle: found.lesson.title,
+    difficulty: question.difficulty,
+    timerSeconds: question.timerSeconds,
+    timeSpent: Math.round(Number(timeSpent) || 0),
+    correct: isCorrect,
+    isSilly,
+    isHard,
+    timedOut: Boolean(timedOut),
+    prompt: question.prompt,
+    correctAnswer: question.options[question.correctIndex],
+    explanation: question.explanation,
+    pageRef: question.pageRef,
+    timestamp: new Date().toISOString(),
+  });
+  if (db.questionHistory.length > 300) {
+    db.questionHistory.length = 300;
+  }
+
+  newlyUnlockedBadges.push(...checkGlobalBadges(db));
+  saveDb();
+
+  res.json({
+    correct: isCorrect,
+    correctIndex: question.correctIndex,
+    explanation: question.explanation,
+    expression,
+    professorMessage,
+    isSilly,
+    isHard,
+    isFast,
+    xpEarned,
+    newCombo,
+    newlyUnlockedBadges,
+    state: buildStatePayload(db),
+  });
+});
+
+app.post('/api/lessons/:courseId/:lessonId/complete', (req, res) => {
+  const db = loadDb();
+  const found = findLesson(db, req.params.courseId, req.params.lessonId);
+  if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
+
+  const { correctCount = 0, totalCount = 1 } = req.body || {};
+  const ratio = Math.max(0, Math.min(1, correctCount / Math.max(1, totalCount)));
+  const stars = ratio >= 1 ? 3 : ratio >= 0.7 ? 2 : ratio >= 0.4 ? 1 : 0;
+
+  const firstTime = !found.lesson.completed;
+  found.lesson.attempts = (found.lesson.attempts || 0) + 1;
+  found.lesson.completed = true;
+  if (ratio * 100 > (found.lesson.bestScore || 0)) {
+    found.lesson.bestScore = Math.round(ratio * 100);
+  }
+  if (stars > (found.lesson.stars || 0)) {
+    found.lesson.stars = stars;
+  }
+
+  const bonusXp = firstTime ? found.lesson.xpReward : Math.round(found.lesson.xpReward * 0.4);
+  const today = getTodayLog(db);
+  today.lessonsCompleted += 1;
+  today.xp += bonusXp;
+  db.profile.xp += bonusXp;
+  registerStudyActivity(db);
+
+  const newlyUnlockedBadges = [];
+  const firstBadge = unlockBadge(db, 'first_lesson');
+  if (firstBadge) newlyUnlockedBadges.push(firstBadge);
+
+  if (stars === 3) {
+    const perfBadge = unlockBadge(db, 'redemption');
+    if (perfBadge) newlyUnlockedBadges.push(perfBadge);
+  }
+
+  const allUnitDone = found.unit.lessons.every((l) => l.completed);
+  if (allUnitDone) {
+    const unitBadge = unlockBadge(db, 'unit_champion');
+    if (unitBadge) newlyUnlockedBadges.push(unitBadge);
+  }
+
+  newlyUnlockedBadges.push(...checkGlobalBadges(db));
+  saveDb();
+
+  res.json({
+    bonusXp,
+    stars,
+    scorePct: Math.round(ratio * 100),
+    allUnitDone,
+    newlyUnlockedBadges,
+    course: found.course,
+    state: buildStatePayload(db),
+  });
+});
+
+// ---------- STUDY TIME & PROFILE ----------
+
+app.post('/api/study-time', (req, res) => {
+  const seconds = Math.max(0, Math.min(300, Math.round(Number(req.body?.seconds) || 0)));
+  if (seconds === 0) return res.json({ ok: true, newlyUnlockedBadges: [] });
+
+  const db = loadDb();
+  const today = getTodayLog(db);
+  today.seconds += seconds;
+  registerStudyActivity(db);
+
+  const newlyUnlockedBadges = checkGlobalBadges(db);
+  saveDb();
+
+  res.json({
+    ok: true,
+    todaySeconds: today.seconds,
+    dailyGoalMinutes: db.profile.dailyGoalMinutes,
+    newlyUnlockedBadges,
+    state: buildStatePayload(db),
+  });
+});
+
+app.patch('/api/profile', (req, res) => {
+  const db = loadDb();
+  const { dailyGoalMinutes, studyMode, soundEnabled, theme, activeCourseId } = req.body || {};
+
+  if (dailyGoalMinutes !== undefined && ALLOWED_GOALS.includes(Number(dailyGoalMinutes))) {
+    db.profile.dailyGoalMinutes = Number(dailyGoalMinutes);
+  }
+  if (studyMode === 'free' || studyMode === 'lives') {
+    db.profile.studyMode = studyMode;
+  }
+  if (typeof soundEnabled === 'boolean') {
+    db.profile.soundEnabled = soundEnabled;
+  }
+  if (theme === 'dark' || theme === 'light') {
+    db.profile.theme = theme;
+  }
+  if (activeCourseId && db.courses.some((c) => c.id === activeCourseId)) {
+    db.profile.activeCourseId = activeCourseId;
+  }
+
+  const newlyUnlockedBadges = checkGlobalBadges(db);
+  saveDb();
+  res.json({ state: buildStatePayload(db), newlyUnlockedBadges });
+});
+
+app.post('/api/profile/refill-hearts', (_req, res) => {
+  const db = loadDb();
+  db.profile.hearts = db.profile.maxHearts;
+  saveDb();
+  res.json({ state: buildStatePayload(db) });
+});
+
+// ---------- STATS ----------
+
+app.get('/api/stats', (_req, res) => {
+  const db = loadDb();
+  const days = [];
+  for (let i = 6; i >= 0; i--) {
+    const dt = new Date();
+    dt.setDate(dt.getDate() - i);
+    const key = todayKey(dt);
+    const label = dt.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '');
+    const log = db.studyLog[key] || { seconds: 0, xp: 0, correct: 0, wrong: 0, lessonsCompleted: 0 };
+    days.push({
+      date: key,
+      label,
+      minutes: Math.round((log.seconds / 60) * 10) / 10,
+      xp: log.xp || 0,
+      correct: log.correct || 0,
+      wrong: log.wrong || 0,
+      lessonsCompleted: log.lessonsCompleted || 0,
+    });
+  }
+
+  const byDifficulty = {
+    basica: { total: 0, correct: 0, avgTime: 0, timeSum: 0 },
+    mediana: { total: 0, correct: 0, avgTime: 0, timeSum: 0 },
+    dificil: { total: 0, correct: 0, avgTime: 0, timeSum: 0 },
+  };
+  let sillyTotal = 0;
+  let timeoutTotal = 0;
+  for (const h of db.questionHistory) {
+    const bucket = byDifficulty[h.difficulty];
+    if (!bucket) continue;
+    bucket.total += 1;
+    if (h.correct) bucket.correct += 1;
+    bucket.timeSum += h.timeSpent || 0;
+    if (h.isSilly) sillyTotal += 1;
+    if (h.timedOut) timeoutTotal += 1;
+  }
+  for (const k of Object.keys(byDifficulty)) {
+    const b = byDifficulty[k];
+    b.avgTime = b.total > 0 ? Math.round(b.timeSum / b.total) : 0;
+    b.accuracy = b.total > 0 ? Math.round((b.correct / b.total) * 100) : 0;
+    delete b.timeSum;
+  }
+
+  const recentMistakes = db.questionHistory.filter((h) => !h.correct).slice(0, 12);
+
+  res.json({
+    days,
+    byDifficulty,
+    sillyTotal,
+    timeoutTotal,
+    totalAnswered: db.questionHistory.length,
+    recentMistakes,
+  });
+});
+
+// Serve built frontend in production
+if (fs.existsSync(CLIENT_DIST)) {
+  app.use(express.static(CLIENT_DIST));
+  app.get('/{*splat}', (req, res, next) => {
+    if (req.path.startsWith('/api')) return next();
+    res.sendFile(path.join(CLIENT_DIST, 'index.html'));
+  });
+}
+
+const PORT = Number(process.env.PORT) || 3001;
+app.listen(PORT, () => {
+  console.log(`\n🎓 Daigaku no Benkyō Server ativo em http://localhost:${PORT}`);
+  console.log(`   Gemini API: ${isGeminiConfigured() ? 'PRONTA ✅' : 'NÃO CONFIGURADA ⚠️'}`);
+  console.log(`   Pasta do projeto: ${PROJECT_ROOT}\n`);
+});

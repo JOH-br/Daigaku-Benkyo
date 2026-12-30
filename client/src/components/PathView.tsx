@@ -1,0 +1,379 @@
+import React, { useState } from 'react';
+import { motion } from 'framer-motion';
+import {
+  BookOpen,
+  Check,
+  Crown,
+  Loader2,
+  Lock,
+  Plus,
+  Sparkles,
+  Star,
+  Swords,
+  Trash2,
+} from 'lucide-react';
+import type { Course, Lesson } from '../types';
+
+interface PathViewProps {
+  course: Course;
+  studyMode: 'free' | 'lives';
+  generatingUnit: boolean;
+  onStartLesson: (lesson: Lesson) => void;
+  onGenerateNextUnit: (payload?: { startPage?: number; endPage?: number; focusHint?: string }) => void;
+  onDeleteCourse: (courseId: string) => void;
+}
+
+const OFFSETS = [0, 74, 108, 42, -52, -96, -34, 48];
+
+export const PathView: React.FC<PathViewProps> = ({
+  course,
+  studyMode,
+  generatingUnit,
+  onStartLesson,
+  onGenerateNextUnit,
+  onDeleteCourse,
+}) => {
+  const [showCustomRange, setShowCustomRange] = useState(false);
+  const [startPage, setStartPage] = useState(
+    Math.min(course.totalPages, (course.lastGeneratedPage || 0) + 1),
+  );
+  const [endPage, setEndPage] = useState(
+    Math.min(course.totalPages, (course.lastGeneratedPage || 0) + 16),
+  );
+  const [focusHint, setFocusHint] = useState('');
+
+  // Find first uncompleted lesson for "current" pulsing indicator
+  let firstPendingId: string | null = null;
+  for (const unit of course.units) {
+    for (const lesson of unit.lessons) {
+      if (!lesson.completed && firstPendingId === null) {
+        firstPendingId = lesson.id;
+      }
+    }
+  }
+
+  const allCompleted = course.units.reduce(
+    (sum, u) => sum + u.lessons.filter((l) => l.completed).length,
+    0,
+  );
+  const allTotal = course.units.reduce((sum, u) => sum + u.lessons.length, 0);
+  const canGenerateMore = (course.lastGeneratedPage || 0) < course.totalPages;
+
+  return (
+    <div>
+      {/* Course Header */}
+      <div className="glass-card card-pad" style={{ marginBottom: 22 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            gap: 16,
+            flexWrap: 'wrap',
+          }}
+        >
+          <div>
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                fontSize: 11,
+                fontWeight: 800,
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+                color: 'var(--gold-light)',
+                marginBottom: 6,
+              }}
+            >
+              <BookOpen size={13} /> {course.fileName} · {course.totalPages} págs.
+            </div>
+            <h2
+              style={{
+                margin: 0,
+                fontFamily: 'var(--font-serif)',
+                fontSize: 28,
+                lineHeight: 1.15,
+              }}
+            >
+              {course.title}
+            </h2>
+            <p style={{ margin: '6px 0 0', color: 'var(--text-muted)', fontSize: 13 }}>
+              Progresso atual: <strong>{allCompleted}</strong> de <strong>{allTotal}</strong> lições concluídas
+              · Mapeado até a pág. <strong>{course.lastGeneratedPage}</strong> de {course.totalPages}
+              {course.modelUsed ? ` · IA: ${course.modelUsed}` : ''}
+            </p>
+          </div>
+
+          <button
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              if (window.confirm(`Remover a trilha "${course.title}"?`)) {
+                onDeleteCourse(course.id);
+              }
+            }}
+            title="Remover trilha"
+          >
+            <Trash2 size={14} /> Excluir
+          </button>
+        </div>
+
+        <div className="progress-track" style={{ marginTop: 14 }}>
+          <div
+            className="progress-fill gold"
+            style={{ width: `${allTotal > 0 ? Math.round((allCompleted / allTotal) * 100) : 0}%` }}
+          />
+        </div>
+      </div>
+
+      {/* Units & Winding Duolingo PATH */}
+      {course.units.map((unit) => {
+        const doneCount = unit.lessons.filter((l) => l.completed).length;
+        return (
+          <motion.section
+            key={unit.id}
+            initial={{ opacity: 0, y: 18 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.4 }}
+            style={{ marginBottom: 34 }}
+          >
+            <div
+              className="unit-banner"
+              style={{
+                background: `linear-gradient(135deg, ${unit.color} 0%, #0f172a 125%)`,
+              }}
+            >
+              <div style={{ position: 'relative', zIndex: 1 }}>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 800,
+                    letterSpacing: '0.1em',
+                    textTransform: 'uppercase',
+                    opacity: 0.88,
+                  }}
+                >
+                  Unidade {unit.number} · Págs. {unit.pageStart}–{unit.pageEnd}
+                </span>
+                <h2>{unit.title}</h2>
+                <p>{unit.subtitle}</p>
+              </div>
+              <div
+                style={{
+                  position: 'relative',
+                  zIndex: 1,
+                  padding: '8px 14px',
+                  borderRadius: 14,
+                  background: 'rgba(0,0,0,0.28)',
+                  fontSize: 13,
+                  fontWeight: 800,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {doneCount}/{unit.lessons.length} ✓
+              </div>
+            </div>
+
+            <div className="path-column">
+              {unit.lessons.map((lesson, idx) => {
+                const offset = OFFSETS[idx % OFFSETS.length];
+                const isFirstPending = lesson.id === firstPendingId;
+                const prevDone = idx === 0 || unit.lessons[idx - 1].completed;
+                // In Free Study mode, every lesson is unlocked for testing!
+                const isUnlocked = studyMode === 'free' || lesson.completed || isFirstPending || prevDone;
+                const isBoss = lesson.type === 'boss';
+
+                const bg = lesson.completed
+                  ? 'linear-gradient(145deg, #10b981, #047857)'
+                  : isBoss
+                    ? 'linear-gradient(145deg, #f59e0b, #b45309)'
+                    : isFirstPending
+                      ? `linear-gradient(145deg, #f59e0b, ${unit.color})`
+                      : `linear-gradient(145deg, ${unit.color}, #312e81)`;
+
+                return (
+                  <motion.div
+                    key={lesson.id}
+                    className="path-node-wrap"
+                    style={{ transform: `translateX(${offset}px)` }}
+                    initial={{ opacity: 0, scale: 0.88 }}
+                    animate={{ opacity: 1, scale: 1 }}
+                    transition={{ delay: idx * 0.08 }}
+                  >
+                    {isFirstPending && <div className="node-start-pill">COMEÇAR</div>}
+                    <button
+                      className={`path-node-btn ${isBoss ? 'boss' : ''} ${!isUnlocked ? 'locked' : ''} ${isFirstPending ? 'current' : ''}`}
+                      style={{ background: isUnlocked ? bg : undefined }}
+                      disabled={!isUnlocked}
+                      onClick={() => onStartLesson(lesson)}
+                      title={lesson.description}
+                    >
+                      {!isUnlocked ? (
+                        <Lock size={28} />
+                      ) : lesson.completed ? (
+                        isBoss ? (
+                          <Crown size={36} color="#fef3c7" />
+                        ) : (
+                          <Check size={34} color="#ffffff" strokeWidth={3} />
+                        )
+                      ) : isBoss ? (
+                        <Crown size={36} color="#fff" />
+                      ) : lesson.type === 'review' ? (
+                        <Swords size={30} color="#fff" />
+                      ) : (
+                        <Sparkles size={30} color="#fff" />
+                      )}
+                    </button>
+
+                    <div className="node-caption">
+                      <strong>{lesson.title}</strong>
+                      <small>
+                        {lesson.pageRef} · +{lesson.xpReward} XP · {lesson.questions.length} questões
+                      </small>
+                      {lesson.completed && (
+                        <div className="node-stars">
+                          {[1, 2, 3].map((s) => (
+                            <Star
+                              key={s}
+                              size={14}
+                              fill={s <= lesson.stars ? '#fbbf24' : 'transparent'}
+                              color={s <= lesson.stars ? '#fbbf24' : '#475569'}
+                            />
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </motion.div>
+                );
+              })}
+            </div>
+          </motion.section>
+        );
+      })}
+
+      {/* Generate Next Unit from PDF */}
+      <div className="glass-card card-pad" style={{ textAlign: 'center' }}>
+        <h3 style={{ margin: '0 0 6px', fontFamily: 'var(--font-serif)', fontSize: 21 }}>
+          Continuar explorando o PDF
+        </h3>
+        <p style={{ margin: '0 0 16px', color: 'var(--text-muted)', fontSize: 13 }}>
+          {canGenerateMore
+            ? `Gere a Unidade ${course.units.length + 1} a partir das próximas páginas da apostila ou escolha um capítulo específico.`
+            : 'Você já chegou ao fim do PDF! Se quiser, pode escolher qualquer intervalo de páginas para revisar.'}
+        </p>
+
+        <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          <button
+            className="btn btn-primary"
+            disabled={generatingUnit}
+            onClick={() => onGenerateNextUnit()}
+          >
+            {generatingUnit ? (
+              <>
+                <Loader2 size={16} className="spin" /> Professor gerando Unidade {course.units.length + 1}...
+              </>
+            ) : (
+              <>
+                <Plus size={16} /> Gerar Unidade {course.units.length + 1} (próximas págs.)
+              </>
+            )}
+          </button>
+
+          <button
+            className="btn btn-ghost"
+            disabled={generatingUnit}
+            onClick={() => setShowCustomRange((v) => !v)}
+          >
+            Escolher páginas / capítulo
+          </button>
+        </div>
+
+        {showCustomRange && (
+          <div
+            style={{
+              marginTop: 18,
+              paddingTop: 16,
+              borderTop: '1px solid var(--border)',
+              display: 'grid',
+              gap: 12,
+              textAlign: 'left',
+              maxWidth: 460,
+              marginLeft: 'auto',
+              marginRight: 'auto',
+            }}
+          >
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Página inicial
+                <input
+                  type="number"
+                  className="input-field"
+                  min={1}
+                  max={course.totalPages}
+                  value={startPage}
+                  onChange={(e) => setStartPage(Number(e.target.value))}
+                  style={{ marginTop: 4 }}
+                />
+              </label>
+              <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                Página final
+                <input
+                  type="number"
+                  className="input-field"
+                  min={startPage}
+                  max={course.totalPages}
+                  value={endPage}
+                  onChange={(e) => setEndPage(Number(e.target.value))}
+                  style={{ marginTop: 4 }}
+                />
+              </label>
+            </div>
+            <label style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              Dica de foco / tema do capítulo (opcional)
+              <input
+                type="text"
+                className="input-field"
+                placeholder="Ex: Capítulo 3 - Termodinâmica"
+                value={focusHint}
+                onChange={(e) => setFocusHint(e.target.value)}
+                style={{ marginTop: 4 }}
+              />
+            </label>
+            <button
+              className="btn btn-indigo btn-full"
+              disabled={generatingUnit}
+              onClick={() => onGenerateNextUnit({ startPage, endPage, focusHint })}
+            >
+              Gerar Unidade (Págs. {startPage}–{endPage})
+            </button>
+          </div>
+        )}
+
+        {course.outline && course.outline.length > 0 && (
+          <div style={{ marginTop: 18, textAlign: 'left' }}>
+            <div className="section-label">Sumário detectado no PDF (clique para usar)</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, maxHeight: 130, overflowY: 'auto' }}>
+              {course.outline.slice(0, 20).map((item, i) => (
+                <button
+                  key={i}
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => {
+                    if (item.page) {
+                      setStartPage(item.page);
+                      setEndPage(Math.min(course.totalPages, item.page + 14));
+                    }
+                    setFocusHint(item.title);
+                    setShowCustomRange(true);
+                  }}
+                >
+                  {item.title.slice(0, 34)}
+                  {item.page ? ` · p.${item.page}` : ''}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
