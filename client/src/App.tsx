@@ -184,6 +184,7 @@ export default function App() {
     startPage?: number;
     endPage?: number;
     focusHint?: string;
+    density?: string;
   }) {
     if (!activeCourse) return;
     setGeneratingUnit(true);
@@ -200,12 +201,12 @@ export default function App() {
     }
   }
 
-  async function handleRegenerateUnit(unitId: string) {
+  async function handleRegenerateUnit(unitId: string, density = 'auto') {
     if (!activeCourse) return;
     setRegeneratingUnitId(unitId);
     setError(null);
     try {
-      const resp = await api.regenerateUnit(activeCourse.id, unitId);
+      const resp = await api.regenerateUnit(activeCourse.id, unitId, undefined, density);
       setActiveCourse(resp.course);
       setAppState(resp.state);
       sound.celebrate(appState?.profile.soundEnabled ?? true);
@@ -213,6 +214,23 @@ export default function App() {
       setError((err as Error).message);
     } finally {
       setRegeneratingUnitId(null);
+    }
+  }
+
+  async function handleCreateReinforcementFromReport(wp: AppState['weakPoints'][0]) {
+    setError(null);
+    try {
+      const resp = await api.createReinforcement(wp.courseId, wp.unitId, {
+        sourceLessonId: wp.lessonId,
+        weakPointIds: [wp.id],
+        focusPoints: wp.missingPoints,
+      });
+      setAppState(resp.state);
+      setActiveCourse(resp.course);
+      setTab('path');
+      sound.celebrate(appState?.profile.soundEnabled ?? true);
+    } catch (err) {
+      setError((err as Error).message);
     }
   }
 
@@ -367,6 +385,11 @@ export default function App() {
         <main style={{ width: '100%', maxWidth: 1180, margin: '0 auto', padding: 24, flex: 1 }}>
           <LessonPlayer
             courseId={activeCourse.id}
+            unitId={
+              activeCourse.units.find((u) => u.lessons.some((l) => l.id === activeLesson.id))?.id ||
+              activeCourse.units[0]?.id ||
+              ''
+            }
             lesson={activeLesson}
             appState={appState}
             onExit={() => {
@@ -539,7 +562,12 @@ export default function App() {
               ))}
 
             {tab === 'badges' && <BadgesPanel badges={badges} missions={missions} />}
-            {tab === 'stats' && <StatsView />}
+            {tab === 'stats' && (
+              <StatsView
+                weakPoints={appState.weakPoints || []}
+                onCreateReinforcement={handleCreateReinforcementFromReport}
+              />
+            )}
           </section>
 
           {/* Right Rail: 3D Professor + Daily Goal + Missions */}

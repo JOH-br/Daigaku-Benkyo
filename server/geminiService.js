@@ -24,6 +24,21 @@ function getModelChain() {
   return DEFAULT_MODELS;
 }
 
+export function computeLessonTarget({ pageStart = 1, pageEnd = 10, charCount = 0, density = 'auto' }) {
+  if (density === 'curta') return { regularCount: 2, totalCount: 3, label: 'Curta (2 + 1 Desafio)' };
+  if (density === 'media') return { regularCount: 5, totalCount: 6, label: 'Média (5 + 1 Desafio)' };
+  if (density === 'completa') return { regularCount: 9, totalCount: 10, label: 'Completa (9 + 1 Desafio)' };
+
+  const pages = Math.max(1, pageEnd - pageStart + 1);
+  if (pages >= 10 || charCount >= 14000) {
+    return { regularCount: 9, totalCount: 10, label: 'Completa (9 + 1 Desafio)' };
+  }
+  if (pages >= 5 || charCount >= 5500) {
+    return { regularCount: 5, totalCount: 6, label: 'Média (5 + 1 Desafio)' };
+  }
+  return { regularCount: 2, totalCount: 3, label: 'Curta (2 + 1 Desafio)' };
+}
+
 function timerForQuestion(difficulty, questionType) {
   if (questionType === 'dissertativa') {
     return difficulty === 'dificil' ? 120 : 90;
@@ -33,7 +48,6 @@ function timerForQuestion(difficulty, questionType) {
   return 60;
 }
 
-// Fisher-Yates shuffle that tracks the new position of correctIndex
 function shuffleOptionsWithAnswer(options, correctIndex) {
   const tagged = options.map((text, idx) => ({ text, isCorrect: idx === correctIndex }));
   for (let i = tagged.length - 1; i > 0; i--) {
@@ -61,6 +75,50 @@ function normalizeTable(rawTable) {
     caption: rawTable.caption ? String(rawTable.caption).trim() : '',
     headers,
     rows,
+  };
+}
+
+const VALID_ICONS = new Set([
+  'database',
+  'filter',
+  'brain',
+  'trending',
+  'shield',
+  'lock',
+  'key',
+  'check',
+  'alert',
+  'users',
+  'server',
+  'file',
+  'zap',
+  'target',
+  'layers',
+  'globe',
+]);
+
+function normalizeVisualExample(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const steps = Array.isArray(raw.steps)
+    ? raw.steps
+        .filter((s) => s && (s.label || s.detail))
+        .slice(0, 6)
+        .map((s, i) => {
+          const palette = ['#38bdf8', '#a78bfa', '#f59e0b', '#10b981', '#fb7185', '#6366f1'];
+          const icon = String(s.icon || 'zap').toLowerCase();
+          return {
+            icon: VALID_ICONS.has(icon) ? icon : 'zap',
+            label: String(s.label || `Etapa ${i + 1}`).trim(),
+            detail: String(s.detail || '').trim(),
+            color: typeof s.color === 'string' && s.color.startsWith('#') ? s.color : palette[i % palette.length],
+          };
+        })
+    : [];
+  if (steps.length < 2) return null;
+  return {
+    title: String(raw.title || 'Acontecimento em etapas').trim(),
+    style: raw.style === 'timeline' ? 'timeline' : 'flow',
+    steps,
   };
 }
 
@@ -118,12 +176,61 @@ function normalizeQuestion(q, fallbackDifficulty = 'mediana', fallbackPageRef = 
   let rawCorrectIdx = Number.isInteger(q.correctIndex) ? q.correctIndex : 0;
   if (rawCorrectIdx < 0 || rawCorrectIdx >= rawOptions.length) rawCorrectIdx = 0;
 
-  // Mathematically shuffle options so there is ZERO bias toward letter B (or any letter)!
   const shuffled = shuffleOptionsWithAnswer(rawOptions, rawCorrectIdx);
   return {
     ...base,
     options: shuffled.options,
     correctIndex: shuffled.correctIndex,
+  };
+}
+
+function normalizeLesson(lesson, { unitNumber, lIdx, isLast, pageStart, pageEnd, isDetour = false, detourAfterId = null }) {
+  const type = isDetour
+    ? 'reinforcement'
+    : lesson.type === 'boss' || isLast
+      ? 'boss'
+      : lesson.type === 'review'
+        ? 'review'
+        : 'lesson';
+
+  const pageRef = String(lesson.pageRef || `Págs. ${pageStart}-${pageEnd}`).trim();
+
+  const teachings = Array.isArray(lesson.teachings)
+    ? lesson.teachings.slice(0, 3).map((t) => ({
+        title: String(t.title || 'Conceito-Chave').trim(),
+        content: String(t.content || '').trim(),
+        example: t.example ? String(t.example).trim() : '',
+        table: normalizeTable(t.table),
+        visualExample: normalizeVisualExample(t.visualExample),
+        keyTakeaway: String(t.keyTakeaway || '').trim(),
+      }))
+    : [];
+
+  const questions = (Array.isArray(lesson.questions) ? lesson.questions : [])
+    .map((q) => normalizeQuestion(q, lIdx === 0 ? 'basica' : isLast ? 'dificil' : 'mediana', pageRef))
+    .filter(Boolean);
+
+  return {
+    id: `${isDetour ? 'detour' : 'les'}-${unitNumber}-${lIdx + 1}-${crypto.randomBytes(3).toString('hex')}`,
+    order: lIdx + 1,
+    type,
+    isDetour,
+    detourAfterId,
+    title: String(lesson.title || (isDetour ? `Reforço ${lIdx + 1}` : `Lição ${lIdx + 1}`)).trim(),
+    description: String(
+      lesson.description ||
+        (isDetour
+          ? 'Aula de reforço focada nos pontos que precisam de aprofundamento.'
+          : 'Aprenda em profundidade e teste seu domínio.'),
+    ).trim(),
+    pageRef,
+    xpReward: type === 'boss' ? 160 : isDetour ? 95 : 65 + Math.min(60, lIdx * 8),
+    teachings,
+    questions,
+    completed: false,
+    bestScore: 0,
+    stars: 0,
+    attempts: 0,
   };
 }
 
@@ -136,6 +243,20 @@ function normalizeUnit(rawUnit, { unitNumber, pageStart, pageEnd, fallbackTitle 
     throw new Error('A IA não retornou lições válidas para esta unidade.');
   }
 
+  // Allow up to 12 lessons (e.g. 9+ regular + 1 boss challenge!)
+  const capped = lessons.slice(0, 12);
+  const normalizedLessons = capped
+    .map((lesson, lIdx) =>
+      normalizeLesson(lesson, {
+        unitNumber,
+        lIdx,
+        isLast: lIdx === capped.length - 1,
+        pageStart,
+        pageEnd,
+      }),
+    )
+    .filter((l) => l.questions.length > 0);
+
   return {
     id: `unit-${unitNumber}-${crypto.randomBytes(3).toString('hex')}`,
     number: unitNumber,
@@ -144,137 +265,110 @@ function normalizeUnit(rawUnit, { unitNumber, pageStart, pageEnd, fallbackTitle 
     pageStart,
     pageEnd,
     color,
-    lessons: lessons
-      .slice(0, 5)
-      .map((lesson, lIdx) => {
-        const isLast = lIdx === lessons.length - 1;
-        const type =
-          lesson.type === 'boss' || isLast
-            ? 'boss'
-            : lesson.type === 'review'
-              ? 'review'
-              : 'lesson';
-
-        const pageRef = String(lesson.pageRef || `Págs. ${pageStart}-${pageEnd}`).trim();
-
-        const teachings = Array.isArray(lesson.teachings)
-          ? lesson.teachings.slice(0, 3).map((t) => ({
-              title: String(t.title || 'Conceito-Chave').trim(),
-              content: String(t.content || '').trim(),
-              example: t.example ? String(t.example).trim() : '',
-              table: normalizeTable(t.table),
-              keyTakeaway: String(t.keyTakeaway || '').trim(),
-            }))
-          : [];
-
-        const questions = (Array.isArray(lesson.questions) ? lesson.questions : [])
-          .map((q) => normalizeQuestion(q, lIdx === 0 ? 'basica' : isLast ? 'dificil' : 'mediana', pageRef))
-          .filter(Boolean);
-
-        return {
-          id: `les-${unitNumber}-${lIdx + 1}-${crypto.randomBytes(3).toString('hex')}`,
-          order: lIdx + 1,
-          type,
-          title: String(lesson.title || `Lição ${lIdx + 1}`).trim(),
-          description: String(lesson.description || 'Aprenda em profundidade e teste seu domínio.').trim(),
-          pageRef,
-          xpReward: type === 'boss' ? 140 : 70 + lIdx * 12,
-          teachings,
-          questions,
-          completed: false,
-          bestScore: 0,
-          stars: 0,
-          attempts: 0,
-        };
-      })
-      .filter((l) => l.questions.length > 0),
+    lessons: normalizedLessons,
   };
 }
 
-function buildPrompt({ courseTitle, unitNumber, pageStart, pageEnd, text, focusHint, multimodal = false }) {
+function buildPrompt({
+  courseTitle,
+  unitNumber,
+  pageStart,
+  pageEnd,
+  text,
+  focusHint,
+  multimodal = false,
+  target,
+}) {
+  const regularCount = target?.regularCount ?? 5;
+  const totalCount = target?.totalCount ?? regularCount + 1;
+  const isLarge = regularCount >= 8;
+
   const sourceSection = multimodal
     ? `Analise VISUALMENTE e com máxima profundidade as **páginas ${pageStart} a ${pageEnd}** do PDF anexado ("${courseTitle}"). Leia todo texto nas imagens, títulos, subtítulos, listas, **TABELAS**, diagramas e fórmulas desse intervalo de páginas. Cite os números reais das páginas em \`pageRef\` (ex: "Pág. ${pageStart}").`
     : `Crie a unidade baseada EXCLUSIVAMENTE no trecho abaixo do PDF "${courseTitle}" (páginas ${pageStart} a ${pageEnd}).`;
 
-  return `Você é um professor universitário brasileiro exigente, brilhante, didático e bem-humorado, elaborando uma aula avançada estilo Duolingo no app "Daigaku no Benkyō" (Estudo da Faculdade).
+  return `Você é um professor universitário brasileiro exigente, brilhante, didático e bem-humorado, elaborando uma trilha avançada estilo Duolingo no app "Daigaku no Benkyō" (Estudo da Faculdade).
 
 Crie a **Unidade ${unitNumber}** da apostila "${courseTitle}" (páginas ${pageStart} a ${pageEnd}).
 ${sourceSection}
 ${focusHint ? `Dica de foco/capítulo: ${focusHint}` : ''}
 
-REGRAS CRÍTICAS DE QUALIDADE (SIGA TODAS À RISCA):
-1. Idioma: **Português do Brasil** acadêmico, claro e aprofundado.
-2. Gere exatamente **4 lições progressivas**:
-   - Lição 1 (\`type: "lesson"\`): Fundamentos em profundidade (questões: 2 \`basica\`, 2 \`mediana\`, 1 \`dissertativa\` mediana).
-   - Lição 2 (\`type: "lesson"\`): Conceitos intermediários e comparações (1 \`basica\`, 2 \`mediana\`, 1 \`dificil\`, 1 \`dissertativa\` mediana).
-   - Lição 3 (\`type: "review"\`): Aplicação prática e análise crítica (2 \`mediana\`, 2 \`dificil\`, 1 \`dissertativa\` difícil).
-   - Lição 4 (\`type: "boss"\`): Desafio do Professor — nível prova final (2 \`mediana\`, 2 \`dificil\`, 1 \`dissertativa\` difícil).
-3. **Ensinamentos (\`teachings\`) — 2 a 3 cards RICOS e PROFUNDOS por lição:**
-   - \`content\`: explicação aprofundada (5 a 8 linhas) com definições formais, nuances e o "porquê" do conceito — nada superficial!
-   - \`example\`: **OBRIGATÓRIO** — um exemplo prático e concreto (caso real de empresa, cálculo passo a passo, analogia técnica ou aplicação direta do PDF).
-   - \`table\`: **SE** o conteúdo ou sua explicação mencionar qualquer tabela, quadro, classificação, tipos ou comparação entre conceitos (ex.: "conforme a tabela", "tipos de dados", "estruturado vs não estruturado", "5 Vs"), você é **OBRIGADO** a incluir o objeto \`table\` preenchido com \`caption\`, \`headers\` e \`rows\` reais extraídos do PDF! **NUNCA** cite uma tabela sem mostrá-la em \`table\`! Se não houver tabela pertinente naquele card, use \`null\`.
-   - \`keyTakeaway\`: dica de ouro objetiva para prova (1–2 frases).
-4. **Questões de Múltipla Escolha (\`questionType: "multipla"\`) — RIGOR DE PROVA UNIVERSITÁRIA:**
-   - **PROIBIDO** alternativas caricatas, exageradas, obviamente falsas ou "pegadinha descarada".
-   - Todas as 4 alternativas DEVEM ter **tamanho semelhante**, **vocabulário técnico equivalente** e **plausibilidade real** (como em questões de ENADE, concursos ou provas rigorosas).
-   - **NÃO** use "todas as anteriores" nem "nenhuma das anteriores".
-   - **DISTRIBUA** \`correctIndex\` igualmente entre \`0\`, \`1\`, \`2\` e \`3\` (não coloque sempre na opção B / índice 1!).
-   - Nas questões \`dificil\`, cobre aplicação, análise de cenário, trade-offs, exceções e comparação entre conceitos próximos.
-5. **Questões Dissertativas (\`questionType: "dissertativa"\`):**
-   - Inclua **1 questão dissertativa** por lição (\`mediana\` ou \`dificil\`).
-   - Peça que o aluno explique, compare, justifique ou aplique um conceito do PDF em um cenário concreto.
-   - Preencha \`expectedPoints\` (3 a 4 critérios objetivos que a resposta ideal deve conter) e \`modelAnswer\` (resposta exemplar de nota 10 escrita pelo Professor).
-6. Falas curtas e autênticas do Professor em cada questão (máx 18 palavras): \`professorQuipCorrect\`, \`professorQuipHard\`, \`professorQuipWrong\`, \`professorQuipSilly\`.
+QUANTIDADE OBRIGATÓRIA DE PASSOS NA TRILHA:
+- Gere EXATAMENTE **${totalCount} lições progressivas**: **${regularCount} lições de conteúdo/revisão** + **1 Desafio Final do Professor (\`type: "boss"\`)** na última posição!
+- Mínimo absoluto: 2 lições + 1 desafio (3 passos). Quando há muitos temas, gere ${totalCount} passos cobrindo cada subtema em granularidade fina (sem pular conceitos importantes!).
+- Misture \`type: "lesson"\` e \`type: "review"\` ao longo das ${regularCount} lições e encerre com \`type: "boss"\`.
 
-Responda SOMENTE em JSON válido seguindo exatamente este formato:
+REGRAS CRÍTICAS DE QUALIDADE:
+1. Idioma: **Português do Brasil** acadêmico, claro, fluido e aprofundado.
+2. **Ensinamentos (\`teachings\`) — ${isLarge ? '1 a 2 cards densos e focados por lição' : '2 cards densos e focados por lição'}:**
+   - \`content\`: explicação aprofundada (4 a 7 linhas) com definições formais, autores/termos reais do PDF e nuances.
+   - \`example\`: **OBRIGATÓRIO** — um exemplo prático e concreto (caso real, cenário de empresa ou cálculo passo a passo).
+   - \`table\`: **SE** citar qualquer tabela, quadro, classificação ou comparação, é **OBRIGATÓRIO** preencher \`table\` (\`caption\`, \`headers\`, \`rows\`). **NUNCA** mencione uma tabela sem mostrá-la! Caso não se aplique, use \`null\`.
+   - \`visualExample\`: **OBRIGATÓRIO** em pelo menos 1 card por lição — um **diagrama visual representando um acontecimento/processo passo a passo** (3 a 4 etapas curtas e impactantes)! Ícones permitidos: \`database\`, \`filter\`, \`brain\`, \`trending\`, \`shield\`, \`lock\`, \`key\`, \`check\`, \`alert\`, \`users\`, \`server\`, \`file\`, \`zap\`, \`target\`, \`layers\`, \`globe\`.
+   - \`keyTakeaway\`: dica de ouro objetiva para prova (1–2 frases).
+3. **Questões (\`questions\`) — ${isLarge ? '3 questões por lição (2 múltipla + 1 dissertativa em lições-chave/review/boss)' : '4 questões por lição (3 múltipla + 1 dissertativa)'}:**
+   - **Múltipla escolha (\`questionType: "multipla"\`)**: TODAS as 4 alternativas devem ter **tamanho semelhante**, vocabulário técnico equivalente e **plausibilidade real** (PROIBIDO pegadinha descarada, opção absurda ou "todas as anteriores"). Distribua \`correctIndex\` equilibradamente entre 0, 1, 2 e 3.
+   - **Dissertativa (\`questionType: "dissertativa"\`)**: peça explicação/comparação/aplicação e forneça \`expectedPoints\` (3–4 critérios) + \`modelAnswer\` exemplar.
+4. Falas curtas do Professor (máx 18 palavras): \`professorQuipCorrect\`, \`professorQuipHard\`, \`professorQuipWrong\`, \`professorQuipSilly\`.
+
+Responda SOMENTE em JSON válido:
 {
-  "title": "Título atraente da Unidade baseado no conteúdo real",
+  "title": "Título atraente da Unidade",
   "subtitle": "Resumo em 1 frase do que será dominado",
   "lessons": [
     {
       "type": "lesson",
       "title": "Título curto da lição",
-      "description": "O que o aluno vai dominar (1 frase)",
+      "description": "O que o aluno vai dominar",
       "pageRef": "Págs. X-Y",
       "teachings": [
         {
           "title": "Título do conceito",
-          "content": "Explicação aprofundada baseada no PDF...",
-          "example": "Exemplo prático concreto (caso real, cenário ou cálculo)...",
+          "content": "Explicação aprofundada...",
+          "example": "Exemplo prático concreto...",
           "table": {
-            "caption": "Quadro comparativo (ou null se não aplicável)",
-            "headers": ["Critério", "Tipo A", "Tipo B"],
-            "rows": [["Linha 1", "Valor A1", "Valor B1"]]
+            "caption": "Título da tabela (ou null)",
+            "headers": ["Col 1", "Col 2"],
+            "rows": [["Dado A", "Dado B"]]
           },
-          "keyTakeaway": "Dica de ouro para memorizar e não errar na prova."
+          "visualExample": {
+            "title": "Como acontece na prática",
+            "style": "flow",
+            "steps": [
+              { "icon": "database", "label": "Coleta", "detail": "Descrição curta do evento", "color": "#38bdf8" },
+              { "icon": "shield", "label": "Proteção", "detail": "Descrição curta", "color": "#a78bfa" },
+              { "icon": "trending", "label": "Resultado", "detail": "Impacto final", "color": "#10b981" }
+            ]
+          },
+          "keyTakeaway": "Dica de ouro para prova."
         }
       ],
       "questions": [
         {
           "questionType": "multipla",
           "difficulty": "mediana",
-          "prompt": "Enunciado rigoroso de prova universitária?",
+          "prompt": "Enunciado rigoroso?",
           "options": ["Alt 1 técnica plausível", "Alt 2 técnica plausível", "Alt 3 técnica plausível", "Alt 4 técnica plausível"],
           "correctIndex": 2,
-          "explanation": "Explicação detalhada do porquê a correta está certa e o erro conceitual das distratoras.",
+          "explanation": "Explicação completa.",
           "pageRef": "Pág. X",
-          "professorQuipCorrect": "Muito bem, analisou com rigor!",
-          "professorQuipHard": "Caramba, essa era nível prova final e você cravou!",
-          "professorQuipWrong": "Distratora fina — vale revisar essa distinção.",
-          "professorQuipSilly": "Opa! Essa estava básica na apostila, hein!"
+          "professorQuipCorrect": "Excelente análise!",
+          "professorQuipHard": "Nível prova final e você cravou!",
+          "professorQuipWrong": "Distratora fina — vale revisar.",
+          "professorQuipSilly": "Opa! Essa era básica, hein!"
         },
         {
           "questionType": "dissertativa",
           "difficulty": "dificil",
-          "prompt": "Explique e compare... Justifique com um exemplo prático baseado no material.",
-          "expectedPoints": ["Critério técnico 1", "Critério técnico 2", "Exemplo coerente"],
-          "modelAnswer": "Resposta exemplar completa de nota 10...",
-          "explanation": "Critérios esperados pelo professor na correção.",
+          "prompt": "Explique e aplique...",
+          "expectedPoints": ["Critério 1", "Critério 2", "Critério 3"],
+          "modelAnswer": "Resposta modelo nota 10...",
+          "explanation": "Critérios esperados.",
           "pageRef": "Pág. X",
-          "professorQuipCorrect": "Boa dissertação! Argumentos sólidos.",
-          "professorQuipHard": "Texto digno de monitoria! Gabaritou a dissertativa!",
-          "professorQuipWrong": "Faltaram conceitos-chave — compare com a resposta modelo.",
-          "professorQuipSilly": "Resposta muito rasa! Desenvolva os termos do texto."
+          "professorQuipCorrect": "Ótima dissertação!",
+          "professorQuipHard": "Digno de monitoria!",
+          "professorQuipWrong": "Faltaram pontos-chave.",
+          "professorQuipSilly": "Muito rasa — desenvolva mais!"
         }
       ]
     }
@@ -461,14 +555,29 @@ export async function generateUnitFromText({
   pageEnd,
   text,
   focusHint = '',
+  density = 'auto',
 }) {
   if (!text || text.trim().length < 150) {
     throw new Error('Pouco texto selecionável encontrado nessas páginas.');
   }
-  const prompt = buildPrompt({ courseTitle, unitNumber, pageStart, pageEnd, text, focusHint, multimodal: false });
-  const { parsed, model } = await runWithFallback([{ text: prompt }], `Unidade ${unitNumber} ("${courseTitle}")`, 0.5);
+  const target = computeLessonTarget({ pageStart, pageEnd, charCount: text.length, density });
+  const prompt = buildPrompt({
+    courseTitle,
+    unitNumber,
+    pageStart,
+    pageEnd,
+    text,
+    focusHint,
+    multimodal: false,
+    target,
+  });
+  const { parsed, model } = await runWithFallback(
+    [{ text: prompt }],
+    `Unidade ${unitNumber} ("${courseTitle}", ${target.totalCount} passos)`,
+    0.5,
+  );
   const unit = normalizeUnit(parsed, { unitNumber, pageStart, pageEnd, fallbackTitle: `Unidade ${unitNumber}` });
-  return { unit, modelUsed: model };
+  return { unit, modelUsed: model, target };
 }
 
 export async function generateUnitFromPdfFile({
@@ -479,16 +588,104 @@ export async function generateUnitFromPdfFile({
   fileUri,
   mimeType = 'application/pdf',
   focusHint = '',
+  density = 'auto',
 }) {
-  const prompt = buildPrompt({ courseTitle, unitNumber, pageStart, pageEnd, text: '', focusHint, multimodal: true });
+  const target = computeLessonTarget({ pageStart, pageEnd, charCount: 0, density });
+  const prompt = buildPrompt({
+    courseTitle,
+    unitNumber,
+    pageStart,
+    pageEnd,
+    text: '',
+    focusHint,
+    multimodal: true,
+    target,
+  });
   const parts = [{ fileData: { mimeType, fileUri } }, { text: prompt }];
   const { parsed, model } = await runWithFallback(
     parts,
-    `Visão PDF Unidade ${unitNumber} ("${courseTitle}", págs. ${pageStart}-${pageEnd})`,
+    `Visão PDF Unidade ${unitNumber} ("${courseTitle}", págs. ${pageStart}-${pageEnd}, ${target.totalCount} passos)`,
     0.5,
   );
   const unit = normalizeUnit(parsed, { unitNumber, pageStart, pageEnd, fallbackTitle: `Unidade ${unitNumber}` });
-  return { unit, modelUsed: `${model} (visão PDF)` };
+  return { unit, modelUsed: `${model} (visão PDF)`, target };
+}
+
+export async function generateReinforcementLessons({
+  courseTitle,
+  unitNumber,
+  pageStart,
+  pageEnd,
+  detourAfterId,
+  focusPoints,
+  fileUri = null,
+  mimeType = 'application/pdf',
+}) {
+  const bullets = focusPoints.map((p, i) => `${i + 1}. ${p}`).join('\n');
+  const count = focusPoints.length >= 3 ? 2 : 1;
+
+  const prompt = `Você é um professor universitário brasileiro criando **${count} AULA(S) DE REFORÇO (DESVIO OBRIGATÓRIO NA TRILHA)** para um aluno da apostila "${courseTitle}" (págs. ${pageStart}-${pageEnd}).
+${fileUri ? `Consulte visualmente as páginas ${pageStart}-${pageEnd} do PDF anexado.` : ''}
+
+O aluno teve dificuldade e precisa aprofundar ESPECIFICAMENTE estes pontos do relatório:
+${bullets}
+
+Crie exatamente **${count} lição(ões) de reforço**, super didáticas, profundas, com:
+- **2 ensinamentos ricos** com **exemplo prático**, **tabela comparativa** (se pertinente) e **` + '`visualExample`' + `** (diagrama visual em etapas representando um acontecimento real!).
+- **3 questões** de fixação rigorosas: 2 de múltipla escolha (\`questionType: "multipla"\`, alternativas de mesmo tamanho e sem pegadinha óbvia) + **1 dissertativa curta de consolidação** (\`questionType: "dissertativa"\`).
+
+Responda SOMENTE em JSON válido:
+{
+  "lessons": [
+    {
+      "type": "reinforcement",
+      "title": "Reforço: [tema direto]",
+      "description": "Aula focada em corrigir a lacuna identificada no relatório.",
+      "pageRef": "Págs. ${pageStart}-${pageEnd}",
+      "teachings": [
+        {
+          "title": "Dominando o ponto fraco",
+          "content": "Explicação passo a passo com rigor...",
+          "example": "Exemplo prático concreto...",
+          "table": null,
+          "visualExample": {
+            "title": "Sequência visual do conceito",
+            "style": "flow",
+            "steps": [
+              { "icon": "alert", "label": "Problema", "detail": "O que causa a confusão", "color": "#fb7185" },
+              { "icon": "brain", "label": "Conceito-chave", "detail": "A lógica exata", "color": "#f59e0b" },
+              { "icon": "check", "label": "Aplicação", "detail": "Como acertar na prova", "color": "#10b981" }
+            ]
+          },
+          "keyTakeaway": "Regra de ouro para nunca mais errar esse ponto."
+        }
+      ],
+      "questions": [ ... ]
+    }
+  ]
+}`;
+
+  const parts = fileUri
+    ? [{ fileData: { mimeType, fileUri } }, { text: prompt }]
+    : [{ text: prompt }];
+
+  const { parsed, model } = await runWithFallback(parts, `Aulas de reforço ("${courseTitle}")`, 0.45);
+  const rawList = Array.isArray(parsed?.lessons) ? parsed.lessons : [];
+  if (rawList.length === 0) throw new Error('A IA não retornou aulas de reforço válidas.');
+
+  const lessons = rawList.slice(0, 2).map((l, i) =>
+    normalizeLesson(l, {
+      unitNumber,
+      lIdx: i,
+      isLast: false,
+      pageStart,
+      pageEnd,
+      isDetour: true,
+      detourAfterId,
+    }),
+  );
+
+  return { lessons, modelUsed: model };
 }
 
 export async function generateFreshQuestionsForLesson({

@@ -1,11 +1,25 @@
 import React, { useEffect, useState } from 'react';
-import { AlertTriangle, Clock, Loader2, Target, TrendingUp } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Loader2,
+  ShieldAlert,
+  Target,
+  TrendingUp,
+} from 'lucide-react';
 import { api } from '../api';
-import type { StatsResponse } from '../types';
+import type { StatsResponse, WeakPoint } from '../types';
 
-export const StatsView: React.FC = () => {
+interface StatsViewProps {
+  weakPoints: WeakPoint[];
+  onCreateReinforcement: (wp: WeakPoint) => Promise<void>;
+}
+
+export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onCreateReinforcement }) => {
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -24,6 +38,8 @@ export const StatsView: React.FC = () => {
   }
 
   const maxMinutes = Math.max(10, ...stats.days.map((d) => d.minutes));
+  const openWeak = weakPoints.filter((w) => !w.resolved);
+  const resolvedWeak = weakPoints.filter((w) => w.resolved);
 
   return (
     <div style={{ display: 'grid', gap: 20 }}>
@@ -49,6 +65,15 @@ export const StatsView: React.FC = () => {
         </div>
         <div className="glass-card card-pad">
           <div className="section-label">
+            <span>Pontos a aprofundar</span>
+            <ShieldAlert size={14} color="#fb7185" />
+          </div>
+          <div className="mono" style={{ fontSize: 30, fontWeight: 800, color: '#fda4af' }}>
+            {openWeak.length}
+          </div>
+        </div>
+        <div className="glass-card card-pad">
+          <div className="section-label">
             <span>Tempo esgotado</span>
             <Clock size={14} color="#fb7185" />
           </div>
@@ -56,6 +81,112 @@ export const StatsView: React.FC = () => {
             {stats.timeoutTotal}
           </div>
         </div>
+      </div>
+
+      {/* Deepening Report (Relatório de Aprofundamento) */}
+      <div className="glass-card card-pad">
+        <div className="section-label">
+          <span>Relatório de Aprofundamento (Gera Curvas de Reforço)</span>
+          <span className="mono" style={{ color: openWeak.length > 0 ? '#fdba74' : '#10b981' }}>
+            {openWeak.length} pendente(s) · {resolvedWeak.length} superado(s)
+          </span>
+        </div>
+
+        {weakPoints.length === 0 ? (
+          <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)' }}>
+            Nenhum ponto crítico registrado ainda! Quando você errar uma questão ou tirar menos de
+            7,5 em uma dissertativa, os tópicos que faltaram aparecerão aqui para o Professor criar
+            aulas de reforço.
+          </p>
+        ) : (
+          <div style={{ display: 'grid', gap: 12 }}>
+            {weakPoints.slice(0, 10).map((wp) => {
+              const hasDetour = (wp.reinforcementLessonIds || []).length > 0;
+              return (
+                <div key={wp.id} className={`report-item ${wp.resolved ? 'resolved' : ''}`}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 11 }}>
+                      <span
+                        className="diff-badge"
+                        style={{
+                          background: wp.resolved ? 'rgba(16,185,129,0.2)' : 'rgba(249,115,22,0.22)',
+                          color: wp.resolved ? '#6ee7b7' : '#fdba74',
+                          border: `1px solid ${wp.resolved ? 'rgba(16,185,129,0.4)' : 'rgba(249,115,22,0.45)'}`,
+                        }}
+                      >
+                        {wp.resolved ? (
+                          <>
+                            <CheckCircle2 size={11} /> Superado
+                          </>
+                        ) : wp.questionType === 'dissertativa' ? (
+                          `Dissertativa · Nota ${wp.score}`
+                        ) : (
+                          'Aprofundar'
+                        )}
+                      </span>
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>
+                        {wp.courseTitle} · {wp.unitTitle} · {wp.pageRef}
+                      </span>
+                    </div>
+
+                    {!wp.resolved && !hasDetour && (
+                      <button
+                        className="btn btn-sm"
+                        style={{
+                          background: 'linear-gradient(135deg, #f97316, #ea580c)',
+                          color: '#fff',
+                        }}
+                        disabled={busyId === wp.id}
+                        onClick={async () => {
+                          setBusyId(wp.id);
+                          try {
+                            await onCreateReinforcement(wp);
+                          } finally {
+                            setBusyId(null);
+                          }
+                        }}
+                      >
+                        {busyId === wp.id ? (
+                          <>
+                            <Loader2 size={13} className="spin" /> Gerando reforço...
+                          </>
+                        ) : (
+                          <>
+                            <ShieldAlert size={13} /> Criar reforço na trilha
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    {!wp.resolved && hasDetour && (
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#fdba74' }}>
+                        Desvio já inserido no PATH →
+                      </span>
+                    )}
+                  </div>
+
+                  <div style={{ fontWeight: 700, fontSize: 13.5 }}>{wp.prompt}</div>
+
+                  {wp.missingPoints?.length > 0 && (
+                    <ul style={{ margin: '2px 0 0 18px', padding: 0, fontSize: 12.5, color: 'var(--text-muted)' }}>
+                      {wp.missingPoints.map((pt, i) => (
+                        <li key={i}>{pt}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 7-day Study Minutes Chart */}

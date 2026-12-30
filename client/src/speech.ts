@@ -1,40 +1,60 @@
-type Listener = (speaking: boolean, activeId: string | null) => void;
+type Listener = (speaking: boolean, activeId: string | null, loading: boolean) => void;
 
 let currentId: string | null = null;
+let currentAudio: HTMLAudioElement | null = null;
+let currentObjectUrl: string | null = null;
+const memoryCache = new Map<string, string>();
 const listeners = new Set<Listener>();
 
-function notify(speaking: boolean, id: string | null) {
-  currentId = speaking ? id : null;
-  listeners.forEach((fn) => fn(speaking, currentId));
+function notify(speaking: boolean, id: string | null, loading = false) {
+  currentId = speaking || loading ? id : null;
+  listeners.forEach((fn) => fn(speaking, currentId, loading));
 }
 
-function pickBestPortugueseVoice(): SpeechSynthesisVoice | null {
-  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
-  const voices = window.speechSynthesis.getVoices();
-  if (!voices.length) return null;
-
-  const ptBR = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'));
-  const ptAny = voices.filter((v) => v.lang.toLowerCase().startsWith('pt'));
-  const pool = ptBR.length > 0 ? ptBR : ptAny;
-  if (!pool.length) return null;
-
-  // Prefer natural / male professor-like voices when available
-  const preferred =
-    pool.find((v) => /antonio|daniel|felipe|ricardo|google português|natural|neural|microsoft/i.test(v.name)) ||
-    pool[0];
-  return preferred;
-}
-
-export function cleanTextForSpeech(raw: string): string {
+function cleanTextForSpeech(raw: string): string {
   return raw
     .replace(/[#*`_~]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
+function pickBestPortugueseVoice(): SpeechSynthesisVoice | null {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
+  const voices = window.speechSynthesis.getVoices();
+  const ptBR = voices.filter((v) => v.lang.toLowerCase().replace('_', '-').startsWith('pt-br'));
+  const pool = ptBR.length > 0 ? ptBR : voices.filter((v) => v.lang.toLowerCase().startsWith('pt'));
+  return (
+    pool.find((v) => /antonio|daniel|felipe|google português|natural|neural/i.test(v.name)) ||
+    pool[0] ||
+    null
+  );
+}
+
+function speakFallbackBrowser(text: string, id: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    notify(false, null, false);
+    return;
+  }
+  window.speechSynthesis.cancel();
+  const utter = new SpeechSynthesisUtterance(text);
+  utter.lang = 'pt-BR';
+  utter.rate = 1.06;
+  utter.pitch = 0.96;
+  const voice = pickBestPortugueseVoice();
+  if (voice) utter.voice = voice;
+  utter.onstart = () => notify(true, id, false);
+  utter.onend = () => {
+    if (currentId === id) notify(false, null, false);
+  };
+  utter.onerror = () => {
+    if (currentId === id) notify(false, null, false);
+  };
+  window.speechSynthesis.speak(utter);
+}
+
 export const speech = {
   isSupported(): boolean {
-    return typeof window !== 'undefined' && 'speechSynthesis' in window;
+    return typeof window !== 'undefined';
   },
 
   subscribe(fn: Listener): () => void {
@@ -45,55 +65,75 @@ export const speech = {
   },
 
   stop() {
-    if (!this.isSupported()) return;
-    window.speechSynthesis.cancel();
-    notify(false, null);
+    if (currentAudio) {
+      currentAudio.pause();
+      currentAudio.currentTime = 0;
+      currentAudio = null;
+    }
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.cancel();
+    }
+    if (currentObjectUrl) {
+      currentObjectUrl = null;
+    }
+    notify(false, null, false);
   },
 
-  speak(text: string, id = 'default', rate = 1.02) {
-    if (!this.isSupported()) return;
+  async speak(text: string, id = 'default') {
     const cleaned = cleanTextForSpeech(text);
     if (!cleaned) return;
 
-    // Toggle off if same button clicked while speaking
-    if (currentId === id && window.speechSynthesis.speaking) {
+    // Toggle off if clicking the currently active/loading audio button
+    if (currentId === id) {
       this.stop();
       return;
     }
 
-    window.speechSynthesis.cancel();
+    this.stop();
+    notify(false, id, true);
 
-    const startUtterance = () => {
-      const utter = new SpeechSynthesisUtterance(cleaned);
-      utter.lang = 'pt-BR';
-      utter.rate = rate;
-      utter.pitch = 0.94; // Slightly warmer professor pitch
-      const voice = pickBestPortugueseVoice();
-      if (voice) utter.voice = voice;
+    try {
+      let audioUrl = memoryCache.get(cleaned);
+      if (!audioUrl) {
+        const resp = await fetch('/api/tts', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: cleaned }),
+        });
+        if (!resp.ok) throw new Error('TTS neural indisponível');
+        const blob = await resp.blob();
+        audioUrl = URL.createObjectURL(blob);
+        memoryCache.set(cleaned, audioUrl);
+      }
 
-      utter.onstart = () => notify(true, id);
-      utter.onend = () => {
-        if (currentId === id) notify(false, null);
+      // If user stopped/switched while waiting for synthesis
+      if (currentId !== id) return;
+
+      const audio = new Audio(audioUrl);
+      currentAudio = audio;
+      currentObjectUrl = audioUrl;
+
+      audio.onplay = () => {
+        if (currentId === id) notify(true, id, false);
       };
-      utter.onerror = () => {
-        if (currentId === id) notify(false, null);
+      audio.onended = () => {
+        if (currentId === id) {
+          currentAudio = null;
+          notify(false, null, false);
+        }
+      };
+      audio.onerror = () => {
+        if (currentId === id) {
+          currentAudio = null;
+          speakFallbackBrowser(cleaned, id);
+        }
       };
 
-      window.speechSynthesis.speak(utter);
-    };
-
-    // Some Chromium versions populate voices asynchronously
-    if (window.speechSynthesis.getVoices().length === 0) {
-      window.speechSynthesis.onvoiceschanged = () => {
-        window.speechSynthesis.onvoiceschanged = null;
-        startUtterance();
-      };
-      // Fallback if event doesn't fire quickly
-      window.setTimeout(() => {
-        if (!window.speechSynthesis.speaking) startUtterance();
-      }, 250);
-    } else {
-      startUtterance();
+      await audio.play();
+    } catch {
+      if (currentId === id) {
+        speakFallbackBrowser(cleaned, id);
+      }
     }
   },
 };

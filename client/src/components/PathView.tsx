@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
 import {
+  AlertTriangle,
   BookOpen,
   Check,
   Crown,
@@ -8,6 +9,7 @@ import {
   Lock,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Sparkles,
   Star,
   Swords,
@@ -21,12 +23,29 @@ interface PathViewProps {
   generatingUnit: boolean;
   regeneratingUnitId: string | null;
   onStartLesson: (lesson: Lesson) => void;
-  onGenerateNextUnit: (payload?: { startPage?: number; endPage?: number; focusHint?: string }) => void;
-  onRegenerateUnit: (unitId: string) => void;
+  onGenerateNextUnit: (payload?: {
+    startPage?: number;
+    endPage?: number;
+    focusHint?: string;
+    density?: string;
+  }) => void;
+  onRegenerateUnit: (unitId: string, density?: string) => void;
   onDeleteCourse: (courseId: string) => void;
 }
 
-const OFFSETS = [0, 74, 108, 42, -52, -96, -34, 48];
+const OFFSETS = [0, 88, 128, 54, -56, -118, -50, 62, 118, 22];
+const DETOUR_OFFSET_RIGHT = 148;
+const DETOUR_OFFSET_LEFT = -148;
+const ROW_STEP = 168;
+const STAGE_W = 560;
+const CENTER_X = STAGE_W / 2;
+
+const DENSITY_OPTIONS = [
+  { id: 'auto', label: 'Auto (pelo PDF)' },
+  { id: 'curta', label: 'Curta (2+1)' },
+  { id: 'media', label: 'Média (5+1)' },
+  { id: 'completa', label: 'Completa (9+1)' },
+];
 
 export const PathView: React.FC<PathViewProps> = ({
   course,
@@ -39,6 +58,7 @@ export const PathView: React.FC<PathViewProps> = ({
   onDeleteCourse,
 }) => {
   const [showCustomRange, setShowCustomRange] = useState(false);
+  const [density, setDensity] = useState<string>('auto');
   const [startPage, setStartPage] = useState(
     Math.min(course.totalPages, (course.lastGeneratedPage || 0) + 1),
   );
@@ -47,7 +67,6 @@ export const PathView: React.FC<PathViewProps> = ({
   );
   const [focusHint, setFocusHint] = useState('');
 
-  // Find first uncompleted lesson for "current" pulsing indicator
   let firstPendingId: string | null = null;
   for (const unit of course.units) {
     for (const lesson of unit.lessons) {
@@ -104,8 +123,9 @@ export const PathView: React.FC<PathViewProps> = ({
               {course.title}
             </h2>
             <p style={{ margin: '6px 0 0', color: 'var(--text-muted)', fontSize: 13 }}>
-              Progresso atual: <strong>{allCompleted}</strong> de <strong>{allTotal}</strong> lições concluídas
-              · Mapeado até a pág. <strong>{course.lastGeneratedPage}</strong> de {course.totalPages}
+              Progresso atual: <strong>{allCompleted}</strong> de <strong>{allTotal}</strong> passos
+              concluídos · Mapeado até a pág. <strong>{course.lastGeneratedPage}</strong> de{' '}
+              {course.totalPages}
               {course.modelUsed ? ` · IA: ${course.modelUsed}` : ''}
             </p>
           </div>
@@ -131,9 +151,29 @@ export const PathView: React.FC<PathViewProps> = ({
         </div>
       </div>
 
-      {/* Units & Winding Duolingo PATH */}
+      {/* Units & Winding Curved Duolingo PATH */}
       {course.units.map((unit) => {
         const doneCount = unit.lessons.filter((l) => l.completed).length;
+        const detourCount = unit.lessons.filter((l) => l.isDetour || l.type === 'reinforcement').length;
+        // Find index of the FIRST incomplete detour lesson in this unit (blocks everything after it!)
+        const firstOpenDetourIdx = unit.lessons.findIndex(
+          (l) => (l.isDetour || l.type === 'reinforcement') && !l.completed,
+        );
+
+        const coords = unit.lessons.map((lesson, idx) => {
+          const isDetour = Boolean(lesson.isDetour || lesson.type === 'reinforcement');
+          let dx = OFFSETS[idx % OFFSETS.length];
+          if (isDetour) {
+            const prevDx = idx > 0 ? OFFSETS[(idx - 1) % OFFSETS.length] : 0;
+            dx = prevDx >= 0 ? DETOUR_OFFSET_LEFT : DETOUR_OFFSET_RIGHT;
+          }
+          const x = CENTER_X + dx;
+          const y = 78 + idx * ROW_STEP;
+          return { x, y, dx, isDetour };
+        });
+
+        const totalHeight = Math.max(220, unit.lessons.length * ROW_STEP + 30);
+
         return (
           <motion.section
             key={unit.id}
@@ -159,10 +199,12 @@ export const PathView: React.FC<PathViewProps> = ({
                   }}
                 >
                   Unidade {unit.number} · Págs. {unit.pageStart}–{unit.pageEnd}
+                  {detourCount > 0 ? ` · ${detourCount} reforço(s)` : ''}
                 </span>
                 <h2>{unit.title}</h2>
                 <p>{unit.subtitle}</p>
               </div>
+
               <div
                 style={{
                   position: 'relative',
@@ -193,8 +235,8 @@ export const PathView: React.FC<PathViewProps> = ({
                     borderColor: 'rgba(255,255,255,0.32)',
                   }}
                   disabled={generatingUnit || regeneratingUnitId === unit.id}
-                  onClick={() => onRegenerateUnit(unit.id)}
-                  title="Regerar esta unidade com tabelas, exemplos profundos, alternativas embaralhadas e dissertativas"
+                  onClick={() => onRegenerateUnit(unit.id, density)}
+                  title="Regerar esta unidade com a densidade escolhida abaixo, tabelas, diagramas visuais e dissertativas"
                 >
                   {regeneratingUnitId === unit.id ? (
                     <>
@@ -202,46 +244,133 @@ export const PathView: React.FC<PathViewProps> = ({
                     </>
                   ) : (
                     <>
-                      <RefreshCw size={13} /> Aprofundar / Inéditas
+                      <RefreshCw size={13} /> Aprofundar / Recriar
                     </>
                   )}
                 </button>
               </div>
             </div>
 
-            <div className="path-column">
+            {firstOpenDetourIdx !== -1 && (
+              <div
+                style={{
+                  maxWidth: 540,
+                  margin: '0 auto 14px',
+                  padding: '10px 14px',
+                  borderRadius: 14,
+                  background: 'rgba(249, 115, 22, 0.14)',
+                  border: '1px solid rgba(249, 115, 22, 0.48)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  fontSize: 13,
+                  color: '#fdba74',
+                }}
+              >
+                <ShieldAlert size={18} style={{ flexShrink: 0 }} />
+                <span>
+                  <strong>Rota desviada para Reforço!</strong> Conclua a curva de reforço destacada
+                  abaixo para desbloquear o próximo passo da trilha.
+                </span>
+              </div>
+            )}
+
+            {/* Winding Path Stage with Curved SVG Connectors */}
+            <div className="path-stage" style={{ height: totalHeight }}>
+              <svg
+                className="path-svg-layer"
+                viewBox={`0 0 ${STAGE_W} ${totalHeight}`}
+                preserveAspectRatio="xMidYMin meet"
+              >
+                {unit.lessons.map((lesson, idx) => {
+                  if (idx === unit.lessons.length - 1) return null;
+                  const a = coords[idx];
+                  const b = coords[idx + 1];
+                  const nextIsDetour = b.isDetour;
+                  const involvesDetour = a.isDetour || nextIsDetour;
+                  const midY = (a.y + b.y) / 2;
+                  // Dramatic curve when detouring off or returning to main path
+                  const c1x = a.isDetour ? a.x : a.x + (b.x - a.x) * 0.25;
+                  const c2x = nextIsDetour ? b.x : b.x - (b.x - a.x) * 0.25;
+                  const d = `M ${a.x} ${a.y} C ${c1x} ${midY}, ${c2x} ${midY}, ${b.x} ${b.y}`;
+                  const segDone = lesson.completed;
+                  const color = involvesDetour
+                    ? '#f97316'
+                    : segDone
+                      ? '#10b981'
+                      : 'rgba(148, 163, 184, 0.35)';
+
+                  return (
+                    <path
+                      key={`seg-${lesson.id}`}
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeWidth={involvesDetour ? 5 : 6}
+                      strokeLinecap="round"
+                      strokeDasharray={involvesDetour ? '10 9' : segDone ? undefined : '6 10'}
+                      opacity={involvesDetour ? 0.92 : segDone ? 0.85 : 0.65}
+                    />
+                  );
+                })}
+              </svg>
+
               {unit.lessons.map((lesson, idx) => {
-                const offset = OFFSETS[idx % OFFSETS.length];
+                const { x, y, isDetour } = coords[idx];
                 const isFirstPending = lesson.id === firstPendingId;
                 const prevDone = idx === 0 || unit.lessons[idx - 1].completed;
-                // In Free Study mode, every lesson is unlocked for testing!
-                const isUnlocked = studyMode === 'free' || lesson.completed || isFirstPending || prevDone;
+                const blockedByDetour =
+                  firstOpenDetourIdx !== -1 && idx > firstOpenDetourIdx && !lesson.completed;
+                const isUnlocked =
+                  !blockedByDetour &&
+                  (studyMode === 'free' || lesson.completed || isFirstPending || prevDone || isDetour);
                 const isBoss = lesson.type === 'boss';
 
                 const bg = lesson.completed
                   ? 'linear-gradient(145deg, #10b981, #047857)'
-                  : isBoss
-                    ? 'linear-gradient(145deg, #f59e0b, #b45309)'
-                    : isFirstPending
-                      ? `linear-gradient(145deg, #f59e0b, ${unit.color})`
-                      : `linear-gradient(145deg, ${unit.color}, #312e81)`;
+                  : isDetour
+                    ? 'linear-gradient(145deg, #f97316, #c2410c)'
+                    : isBoss
+                      ? 'linear-gradient(145deg, #f59e0b, #b45309)'
+                      : isFirstPending
+                        ? `linear-gradient(145deg, #f59e0b, ${unit.color})`
+                        : `linear-gradient(145deg, ${unit.color}, #312e81)`;
 
                 return (
                   <motion.div
                     key={lesson.id}
-                    className="path-node-wrap"
-                    style={{ transform: `translateX(${offset}px)` }}
+                    className="path-node-row"
+                    style={{
+                      position: 'absolute',
+                      left: `${(x / STAGE_W) * 100}%`,
+                      top: y,
+                      transform: 'translate(-50%, -44px)',
+                      width: 210,
+                    }}
                     initial={{ opacity: 0, scale: 0.88 }}
                     animate={{ opacity: 1, scale: 1 }}
-                    transition={{ delay: idx * 0.08 }}
+                    transition={{ delay: Math.min(idx * 0.06, 0.45) }}
                   >
-                    {isFirstPending && <div className="node-start-pill">COMEÇAR</div>}
+                    {isDetour && !lesson.completed && (
+                      <div className="detour-pill">
+                        <AlertTriangle size={11} /> Desvio de Reforço
+                      </div>
+                    )}
+                    {isFirstPending && !isDetour && (
+                      <div className="node-start-pill">COMEÇAR</div>
+                    )}
                     <button
-                      className={`path-node-btn ${isBoss ? 'boss' : ''} ${!isUnlocked ? 'locked' : ''} ${isFirstPending ? 'current' : ''}`}
+                      className={`path-node-btn ${isBoss ? 'boss' : ''} ${isDetour ? 'detour' : ''} ${
+                        !isUnlocked ? 'locked' : ''
+                      } ${isFirstPending || (isDetour && idx === firstOpenDetourIdx) ? 'current' : ''}`}
                       style={{ background: isUnlocked ? bg : undefined }}
                       disabled={!isUnlocked}
                       onClick={() => onStartLesson(lesson)}
-                      title={lesson.description}
+                      title={
+                        blockedByDetour
+                          ? 'Conclua a aula de reforço anterior para liberar este passo.'
+                          : lesson.description
+                      }
                     >
                       {!isUnlocked ? (
                         <Lock size={28} />
@@ -251,6 +380,8 @@ export const PathView: React.FC<PathViewProps> = ({
                         ) : (
                           <Check size={34} color="#ffffff" strokeWidth={3} />
                         )
+                      ) : isDetour ? (
+                        <ShieldAlert size={30} color="#fff" />
                       ) : isBoss ? (
                         <Crown size={36} color="#fff" />
                       ) : lesson.type === 'review' ? (
@@ -263,10 +394,13 @@ export const PathView: React.FC<PathViewProps> = ({
                     <div className="node-caption">
                       <strong>{lesson.title}</strong>
                       <small>
-                        {lesson.pageRef} · +{lesson.xpReward} XP · {lesson.questions.length} q.
-                        {lesson.questions.some((q) => q.questionType === 'dissertativa')
-                          ? ' · c/ dissertativa'
-                          : ''}
+                        {blockedByDetour
+                          ? 'Bloqueado pelo reforço'
+                          : `${lesson.pageRef} · +${lesson.xpReward} XP · ${lesson.questions.length} q.${
+                              lesson.questions.some((q) => q.questionType === 'dissertativa')
+                                ? ' · c/ diss.'
+                                : ''
+                            }`}
                       </small>
                       {lesson.completed && (
                         <div className="node-stars">
@@ -294,25 +428,39 @@ export const PathView: React.FC<PathViewProps> = ({
         <h3 style={{ margin: '0 0 6px', fontFamily: 'var(--font-serif)', fontSize: 21 }}>
           Continuar explorando o PDF
         </h3>
-        <p style={{ margin: '0 0 16px', color: 'var(--text-muted)', fontSize: 13 }}>
+        <p style={{ margin: '0 0 14px', color: 'var(--text-muted)', fontSize: 13 }}>
           {canGenerateMore
-            ? `Gere a Unidade ${course.units.length + 1} a partir das próximas páginas da apostila ou escolha um capítulo específico.`
-            : 'Você já chegou ao fim do PDF! Se quiser, pode escolher qualquer intervalo de páginas para revisar.'}
+            ? `Escolha a profundidade da Unidade ${course.units.length + 1} (no modo Auto, muitos temas geram 9 passos + 1 Desafio Final!).`
+            : 'Você já chegou ao fim do PDF! Escolha qualquer intervalo de páginas para aprofundar.'}
         </p>
+
+        <div className="density-pills" role="group" aria-label="Tamanho da trilha">
+          {DENSITY_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`density-pill ${density === opt.id ? 'active' : ''}`}
+              onClick={() => setDensity(opt.id)}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
 
         <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
           <button
             className="btn btn-primary"
             disabled={generatingUnit}
-            onClick={() => onGenerateNextUnit()}
+            onClick={() => onGenerateNextUnit({ density })}
           >
             {generatingUnit ? (
               <>
-                <Loader2 size={16} className="spin" /> Professor gerando Unidade {course.units.length + 1}...
+                <Loader2 size={16} className="spin" /> Professor gerando Unidade{' '}
+                {course.units.length + 1}...
               </>
             ) : (
               <>
-                <Plus size={16} /> Gerar Unidade {course.units.length + 1} (próximas págs.)
+                <Plus size={16} /> Gerar Unidade {course.units.length + 1}
               </>
             )}
           </button>
@@ -380,7 +528,7 @@ export const PathView: React.FC<PathViewProps> = ({
             <button
               className="btn btn-indigo btn-full"
               disabled={generatingUnit}
-              onClick={() => onGenerateNextUnit({ startPage, endPage, focusHint })}
+              onClick={() => onGenerateNextUnit({ startPage, endPage, focusHint, density })}
             >
               Gerar Unidade (Págs. {startPage}–{endPage})
             </button>

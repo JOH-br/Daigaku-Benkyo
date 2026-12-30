@@ -6,7 +6,11 @@
 
 ## Principais Recursos
 
-- **PDF → PATH de Ensino (estilo Duolingo):** envie qualquer PDF universitário (inclusive **PDFs em imagem/escaneados**, lidos via **Gemini Files API / Vision**) e receba automaticamente unidades, lições progressivas, mini-ensinamentos didáticos e questões com referência de página.
+- **PDF → PATH Dinâmico (estilo Duolingo com curvas SVG):** envie qualquer PDF universitário (inclusive **PDFs em imagem/escaneados**, lidos via **Gemini Files API / Vision**) e gere trilhas proporcionais ao conteúdo: **Curta (2 + 1 Desafio)**, **Média (5 + 1 Desafio)** ou **Completa (9 + 1 Desafio)** — no modo `Auto`, o app escolhe sozinho pela quantidade de páginas/temas.
+- **Relatório de Aprofundamento & Curvas de Reforço:** erros e respostas dissertativas com nota baixa (`< 7.5`) entram no relatório com os tópicos que faltaram; em 1 clique o Professor gera **aulas de reforço em curva desviando a trilha**, bloqueando o próximo passo até você dominar o ponto fraco!
+- **Exemplos Visuais Animados (Storyboard):** diagramas interativos em etapas/linha do tempo representando acontecimentos e processos reais, além de **tabelas reais** e exemplos práticos.
+- **Voz Neural do Professor (TTS Natural pt-BR):** leitura fluida com **`gemini-2.5-flash-preview-tts`** (voz *Orus*, cache WAV em disco + fallback do navegador) sincronizada com animação labial no personagem 3D.
+- **Questões Dissertativas & Embaralhamento Total:** múltipla escolha com alternativas embaralhadas (Fisher-Yates, zero vício de letra) + questões dissertativas corrigidas por IA com nota `0–10`, rubrica e resposta modelo.
 - **Professor 3D Expressivo (Three.js / React Three Fiber):** personagem acadêmico estilizado que acompanha o mouse, pisca, segura livro e reage com **expressões faciais distintas**:
   - `idle` — calmo e atento
   - `thinking` — analisando o PDF / questão difícil

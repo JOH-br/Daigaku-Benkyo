@@ -18,11 +18,25 @@ export interface TeachingTable {
   rows: string[][];
 }
 
+export interface VisualEventStep {
+  icon: string;
+  label: string;
+  detail: string;
+  color: string;
+}
+
+export interface VisualExample {
+  title: string;
+  style: 'flow' | 'timeline';
+  steps: VisualEventStep[];
+}
+
 export interface TeachingCard {
   title: string;
   content: string;
   example?: string;
   table?: TeachingTable | null;
+  visualExample?: VisualExample | null;
   keyTakeaway: string;
 }
 
@@ -47,7 +61,10 @@ export interface Question {
 export interface Lesson {
   id: string;
   order: number;
-  type: 'lesson' | 'review' | 'boss';
+  type: 'lesson' | 'review' | 'boss' | 'reinforcement';
+  isDetour?: boolean;
+  detourAfterId?: string | null;
+  weakPointIds?: string[];
   title: string;
   description: string;
   pageRef: string;
@@ -152,6 +169,24 @@ export interface Profile {
   activeCourseId: string | null;
 }
 
+export interface WeakPoint {
+  id: string;
+  courseId: string;
+  courseTitle: string;
+  unitId: string;
+  unitTitle: string;
+  lessonId: string;
+  lessonTitle: string;
+  questionType: QuestionType;
+  score: number;
+  prompt: string;
+  missingPoints: string[];
+  pageRef: string;
+  createdAt: string;
+  resolved: boolean;
+  reinforcementLessonIds: string[];
+}
+
 export interface AppState {
   geminiReady: boolean;
   profile: Profile;
@@ -160,6 +195,7 @@ export interface AppState {
   missions: Mission[];
   badges: Badge[];
   courses: CourseSummary[];
+  weakPoints: WeakPoint[];
 }
 
 export interface LocalPdfInfo {
@@ -199,6 +235,7 @@ export interface AnswerResponse {
   isFast: boolean;
   xpEarned: number;
   newCombo: number;
+  weakPoint?: WeakPoint | null;
   dissertative?: DissertativeGrade | null;
   newlyUnlockedBadges: Badge[];
   state: AppState;

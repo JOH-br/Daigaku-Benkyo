@@ -36,6 +36,7 @@ export const api = {
     startPage?: number;
     endPage?: number;
     focusHint?: string;
+    density?: string;
   }) =>
     request<{ course: Course; newlyUnlockedBadges: Badge[]; state: AppState }>(
       '/api/courses/from-local',
@@ -59,7 +60,7 @@ export const api = {
 
   generateNextUnit: (
     courseId: string,
-    payload: { startPage?: number; endPage?: number; focusHint?: string } = {},
+    payload: { startPage?: number; endPage?: number; focusHint?: string; density?: string } = {},
   ) =>
     request<{ course: Course; state: AppState }>(`/api/courses/${courseId}/generate-unit`, {
       method: 'POST',
@@ -98,13 +99,27 @@ export const api = {
       },
     ),
 
-  regenerateUnit: (courseId: string, unitId: string, focusHint?: string) =>
+  regenerateUnit: (courseId: string, unitId: string, focusHint?: string, density = 'auto') =>
     request<{ course: Course; state: AppState }>(
       `/api/courses/${courseId}/units/${unitId}/regenerate`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ focusHint }),
+        body: JSON.stringify({ focusHint, density }),
+      },
+    ),
+
+  createReinforcement: (
+    courseId: string,
+    unitId: string,
+    payload: { sourceLessonId?: string; weakPointIds?: string[]; focusPoints?: string[] },
+  ) =>
+    request<{ course: Course; detourLessons: Course['units'][0]['lessons']; state: AppState }>(
+      `/api/courses/${courseId}/units/${unitId}/reinforce`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       },
     ),
 

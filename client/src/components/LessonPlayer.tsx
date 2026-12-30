@@ -13,6 +13,7 @@ import {
   PenLine,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   Star,
   Timer,
   Volume2,
@@ -24,6 +25,7 @@ import { api } from '../api';
 import { sound } from '../sound';
 import { speech } from '../speech';
 import { Professor3D } from './Professor3D';
+import { VisualExampleCard } from './VisualExampleCard';
 import type {
   AnswerResponse,
   AppState,
@@ -37,6 +39,7 @@ import type {
 
 interface LessonPlayerProps {
   courseId: string;
+  unitId: string;
   lesson: Lesson;
   appState: AppState;
   onExit: () => void;
@@ -97,6 +100,7 @@ function buildShuffledQuestions(raw: Question[]): ShuffledQuestion[] {
 
 export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   courseId,
+  unitId,
   lesson,
   appState,
   onExit,
@@ -124,14 +128,17 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const [feedback, setFeedback] = useState<AnswerResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [refreshingQuestions, setRefreshingQuestions] = useState(false);
+  const [creatingReinforce, setCreatingReinforce] = useState(false);
+  const [reinforceCreatedMsg, setReinforceCreatedMsg] = useState<string | null>(null);
 
   const [expression, setExpression] = useState<ProfessorExpression>('idle');
   const [profMessage, setProfMessage] = useState<string>(
     'Leia ou clique em "Ouvir" para eu explicar a lição e as dicas antes do cronômetro!',
   );
 
-  // Track TTS speaking state for Professor 3D lip-sync
+  // Track neural TTS speaking + loading state for Professor 3D lip-sync
   const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isAudioLoading, setIsAudioLoading] = useState(false);
   const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   const [combo, setCombo] = useState(0);
@@ -154,9 +161,10 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const soundOn = appState.profile.soundEnabled;
 
   useEffect(() => {
-    const unsub = speech.subscribe((active, id) => {
+    const unsub = speech.subscribe((active, id, loading) => {
       setIsSpeaking(active);
       setSpeakingId(id);
+      setIsAudioLoading(loading);
     });
     return () => {
       unsub();
@@ -174,6 +182,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     setSelectedDisplayIdx(null);
     setEssayText('');
     setFeedback(null);
+    setReinforceCreatedMsg(null);
     setExpression(
       currentQuestion.questionType === 'dissertativa' || currentQuestion.difficulty === 'dificil'
         ? 'thinking'
@@ -309,6 +318,33 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       setExpression('wrong');
     } finally {
       setRefreshingQuestions(false);
+    }
+  }
+
+  async function handleCreateReinforcement() {
+    if (!feedback?.weakPoint || creatingReinforce) return;
+    setCreatingReinforce(true);
+    setExpression('thinking');
+    setProfMessage('Criando um desvio curvo de reforço na trilha focado exatamente nos seus pontos fracos...');
+    try {
+      const resp = await api.createReinforcement(courseId, unitId, {
+        sourceLessonId: lesson.id,
+        weakPointIds: [feedback.weakPoint.id],
+        focusPoints: feedback.weakPoint.missingPoints,
+      });
+      onCourseUpdate(resp.course);
+      onStateUpdate(resp.state);
+      setReinforceCreatedMsg(
+        `${resp.detourLessons.length} aula(s) de reforço inserida(s) na trilha! Elas bloqueiam o próximo passo até você dominá-las.`,
+      );
+      setExpression('correct');
+      setProfMessage('Pronto! Quando voltar para o PATH você vai ver a curva de reforço esperando.');
+      sound.celebrate(soundOn);
+    } catch (err) {
+      setProfMessage((err as Error).message);
+      setExpression('wrong');
+    } finally {
+      setCreatingReinforce(false);
     }
   }
 
@@ -509,9 +545,15 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     onClick={() => speech.speak(fullCardSpeech, `teach-${stepIndex}`)}
                   >
                     {speakingId === `teach-${stepIndex}` ? (
-                      <>
-                        <VolumeX size={14} color="#fb7185" /> Parar leitura
-                      </>
+                      isAudioLoading ? (
+                        <>
+                          <Loader2 size={14} className="spin" color="#fbbf24" /> Gerando voz...
+                        </>
+                      ) : (
+                        <>
+                          <VolumeX size={14} color="#fb7185" /> Parar leitura
+                        </>
+                      )
                     ) : (
                       <>
                         <Volume2 size={14} color="#fbbf24" /> Professor lê a lição
@@ -571,6 +613,11 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     </table>
                   </div>
                 )}
+
+              {/* Animated Visual Event Diagram */}
+              {currentCard.visualExample && (
+                <VisualExampleCard visual={currentCard.visualExample} />
+              )}
 
               {/* Concrete Practical Example */}
               {currentCard.example && (
@@ -919,6 +966,56 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     </div>
                   )}
 
+                  {feedback.weakPoint && !lesson.isDetour && (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        padding: '12px 14px',
+                        borderRadius: 12,
+                        background: 'rgba(249, 115, 22, 0.14)',
+                        border: '1px solid rgba(249, 115, 22, 0.42)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 12,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <div style={{ fontSize: 12.5, lineHeight: 1.45, flex: '1 1 220px' }}>
+                        <strong style={{ color: '#fdba74' }}>
+                          <ShieldAlert size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                          Registrado no Relatório de Aprofundamento!
+                        </strong>{' '}
+                        {reinforceCreatedMsg ? (
+                          <span style={{ color: '#6ee7b7' }}>{reinforceCreatedMsg}</span>
+                        ) : (
+                          'Quer que o Professor crie uma curva de reforço bloqueando o próximo passo até dominar isso?'
+                        )}
+                      </div>
+                      {!reinforceCreatedMsg && (
+                        <button
+                          className="btn btn-sm"
+                          style={{
+                            background: 'linear-gradient(135deg, #f97316, #ea580c)',
+                            color: '#fff',
+                          }}
+                          disabled={creatingReinforce}
+                          onClick={handleCreateReinforcement}
+                        >
+                          {creatingReinforce ? (
+                            <>
+                              <Loader2 size={13} className="spin" /> Gerando reforço...
+                            </>
+                          ) : (
+                            <>
+                              <ShieldAlert size={13} /> Gerar reforço na trilha
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
                   <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     {outOfHearts ? (
                       <>
@@ -1041,12 +1138,12 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           )}
         </AnimatePresence>
 
-        {/* Right Side: Live 3D Professor with Lip-Sync TTS */}
+        {/* Right Side: Live 3D Professor with Lip-Sync Neural TTS */}
         <div className="glass-card card-pad" style={{ position: 'sticky', top: 84 }}>
           <div className="section-label">
             <span>Professor 3D</span>
-            <span style={{ color: isSpeaking ? '#10b981' : 'var(--gold-light)' }}>
-              {isSpeaking ? 'Falando 🔊' : 'Ao vivo'}
+            <span style={{ color: isSpeaking ? '#10b981' : isAudioLoading ? '#f59e0b' : 'var(--gold-light)' }}>
+              {isAudioLoading ? 'Preparando voz...' : isSpeaking ? 'Falando 🔊' : 'Voz Neural'}
             </span>
           </div>
           <Professor3D

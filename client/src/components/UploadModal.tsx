@@ -17,6 +17,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onCreated }) 
   const [startPage, setStartPage] = useState<number>(1);
   const [endPage, setEndPage] = useState<number>(16);
   const [focusHint, setFocusHint] = useState('');
+  const [density, setDensity] = useState<string>('auto');
   const [dragFile, setDragFile] = useState<File | null>(null);
   const [dragOver, setDragOver] = useState(false);
 
@@ -59,6 +60,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onCreated }) 
           startPage,
           endPage,
           focusHint,
+          density,
         });
         onCreated(resp.course, resp.state, resp.newlyUnlockedBadges);
       } else if (dragFile) {
@@ -67,6 +69,7 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onCreated }) 
         if (title.trim()) fd.append('title', title.trim());
         if (startPage) fd.append('startPage', String(startPage));
         if (endPage) fd.append('endPage', String(endPage));
+        fd.append('density', density);
         const resp = await api.uploadPdf(fd);
         onCreated(resp.course, resp.state, resp.newlyUnlockedBadges);
       }
@@ -275,6 +278,27 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onCreated }) 
                       style={{ marginTop: 4 }}
                     />
                   </label>
+                </div>
+
+                <div>
+                  <div className="section-label">Quantidade de passos na trilha</div>
+                  <div className="density-pills" style={{ justifyContent: 'flex-start', marginBottom: 0 }}>
+                    {[
+                      { id: 'auto', label: 'Auto (pelo volume)' },
+                      { id: 'curta', label: 'Curta (2+1)' },
+                      { id: 'media', label: 'Média (5+1)' },
+                      { id: 'completa', label: 'Completa (9+1)' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className={`density-pill ${density === opt.id ? 'active' : ''}`}
+                        onClick={() => setDensity(opt.id)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 {selectedLocal && selectedLocal.outline.length > 0 && (

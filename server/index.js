@@ -25,12 +25,14 @@ import {
 import { extractPagesRange, findMeaningfulChunk, inspectPdf } from './pdfService.js';
 import {
   generateFreshQuestionsForLesson,
+  generateReinforcementLessons,
   generateUnitFromPdfFile,
   generateUnitFromText,
   gradeDissertativeAnswer,
   isGeminiConfigured,
   uploadPdfToGeminiFiles,
 } from './geminiService.js';
+import { synthesizeProfessorSpeech } from './ttsService.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -94,6 +96,7 @@ function buildStatePayload(db) {
     missions: buildMissions(db),
     badges,
     courses: db.courses.map(serializeCourseSummary),
+    weakPoints: (db.weakPoints || []).slice(0, 60),
   };
 }
 
@@ -114,6 +117,31 @@ app.get('/api/health', (_req, res) => {
     ok: true,
     geminiReady: isGeminiConfigured(),
     timestamp: new Date().toISOString(),
+  });
+});
+
+// Natural Neural Professor Voice TTS (Gemini 2.5 Flash Preview TTS + WAV disk cache)
+app.post('/api/tts', async (req, res) => {
+  try {
+    const text = String(req.body?.text || '').trim();
+    if (!text) return res.status(400).json({ error: 'Texto vazio.' });
+    const voice = req.body?.voice ? String(req.body.voice) : undefined;
+    const { wavBuffer, cached } = await synthesizeProfessorSpeech(text, voice);
+    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('X-TTS-Cached', cached ? '1' : '0');
+    res.send(wavBuffer);
+  } catch (err) {
+    console.warn('[tts]', err.message);
+    res.status(502).json({ error: err.message });
+  }
+});
+
+app.get('/api/report', (_req, res) => {
+  const db = loadDb();
+  res.json({
+    weakPoints: db.weakPoints || [],
+    openCount: (db.weakPoints || []).filter((w) => !w.resolved).length,
+    resolvedCount: (db.weakPoints || []).filter((w) => w.resolved).length,
   });
 });
 
@@ -162,7 +190,7 @@ app.post('/api/local-pdfs/inspect', async (req, res) => {
 
 // ---------- COURSE CREATION & GENERATION ----------
 
-async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage, endPage, focusHint, existingGeminiFile }) {
+async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage, endPage, focusHint, density = 'auto', existingGeminiFile }) {
   const info = await inspectPdf(filePath);
   const chunk =
     startPage && endPage
@@ -178,6 +206,7 @@ async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage,
       pageEnd: chunk.actualEnd,
       text: chunk.text,
       focusHint,
+      density,
     });
     return {
       ...res,
@@ -207,6 +236,7 @@ async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage,
       fileUri: geminiFile.uri,
       mimeType: geminiFile.mimeType || 'application/pdf',
       focusHint,
+      density,
     });
     return {
       ...res,
@@ -228,6 +258,7 @@ async function generateUnitSmart({ filePath, courseTitle, unitNumber, startPage,
         fileUri: geminiFile.uri,
         mimeType: geminiFile.mimeType || 'application/pdf',
         focusHint,
+        density,
       });
       return { ...res, info, pageStart, pageEnd, geminiFile, isScanned: true };
     }
@@ -247,6 +278,7 @@ app.post('/api/courses/from-local', async (req, res) => {
     const startPage = req.body?.startPage ? Number(req.body.startPage) : null;
     const endPage = req.body?.endPage ? Number(req.body.endPage) : null;
     const focusHint = String(req.body?.focusHint || '').trim();
+    const density = String(req.body?.density || 'auto');
     const title = customTitle || formatTitleFromFile(fileName);
 
     const { unit, modelUsed, info, pageEnd, geminiFile, isScanned } = await generateUnitSmart({
@@ -256,6 +288,7 @@ app.post('/api/courses/from-local', async (req, res) => {
       startPage,
       endPage,
       focusHint,
+      density,
     });
 
     const db = loadDb();
@@ -295,6 +328,7 @@ app.post('/api/courses/upload', upload.single('pdf'), async (req, res) => {
     const title = String(req.body?.title || '').trim() || formatTitleFromFile(req.file.originalname);
     const startPage = req.body?.startPage ? Number(req.body.startPage) : null;
     const endPage = req.body?.endPage ? Number(req.body.endPage) : null;
+    const density = String(req.body?.density || 'auto');
 
     const { unit, modelUsed, info, pageEnd, geminiFile, isScanned } = await generateUnitSmart({
       filePath: fullPath,
@@ -303,6 +337,7 @@ app.post('/api/courses/upload', upload.single('pdf'), async (req, res) => {
       startPage,
       endPage,
       focusHint: '',
+      density,
     });
 
     const db = loadDb();
@@ -356,6 +391,7 @@ app.post('/api/courses/:id/generate-unit', async (req, res) => {
       ? Number(req.body.endPage)
       : Math.min(course.totalPages, nextStart + 15);
     const focusHint = String(req.body?.focusHint || '').trim();
+    const density = String(req.body?.density || 'auto');
 
     if (nextStart > course.totalPages) {
       return res.status(400).json({ error: 'Você já gerou trilhas até a última página deste PDF!' });
@@ -369,6 +405,7 @@ app.post('/api/courses/:id/generate-unit', async (req, res) => {
       startPage: nextStart,
       endPage: nextEnd,
       focusHint,
+      density,
       existingGeminiFile: course.geminiFile,
     });
 
@@ -409,6 +446,7 @@ app.post('/api/courses/:id/units/:unitId/regenerate', async (req, res) => {
     if (uIdx === -1) return res.status(404).json({ error: 'Unidade não encontrada.' });
     const oldUnit = course.units[uIdx];
 
+    const density = String(req.body?.density || 'auto');
     const { unit, modelUsed, geminiFile } = await generateUnitSmart({
       filePath: course.filePath,
       courseTitle: course.title,
@@ -416,6 +454,7 @@ app.post('/api/courses/:id/units/:unitId/regenerate', async (req, res) => {
       startPage: oldUnit.pageStart,
       endPage: oldUnit.pageEnd,
       focusHint: req.body?.focusHint || oldUnit.title,
+      density,
       existingGeminiFile: course.geminiFile,
     });
 
@@ -429,6 +468,86 @@ app.post('/api/courses/:id/units/:unitId/regenerate', async (req, res) => {
     res.json({ course, unit, state: buildStatePayload(db) });
   } catch (err) {
     console.error('[regenerate-unit]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Generate curved detour reinforcement lessons from deepening report / weak points
+app.post('/api/courses/:id/units/:unitId/reinforce', async (req, res) => {
+  try {
+    const db = loadDb();
+    const course = db.courses.find((c) => c.id === req.params.id);
+    if (!course) return res.status(404).json({ error: 'Curso não encontrado.' });
+    const unit = course.units.find((u) => u.id === req.params.unitId);
+    if (!unit) return res.status(404).json({ error: 'Unidade não encontrada.' });
+
+    const { sourceLessonId, weakPointIds = [], focusPoints = [] } = req.body || {};
+    let resolvedPoints = Array.isArray(focusPoints)
+      ? focusPoints.map((p) => String(p).trim()).filter(Boolean)
+      : [];
+
+    const matchedWeakPoints = (db.weakPoints || []).filter(
+      (w) =>
+        (weakPointIds.length > 0 && weakPointIds.includes(w.id)) ||
+        (weakPointIds.length === 0 && sourceLessonId && w.lessonId === sourceLessonId && !w.resolved),
+    );
+
+    if (resolvedPoints.length === 0) {
+      for (const wp of matchedWeakPoints) {
+        resolvedPoints.push(...(wp.missingPoints || []));
+      }
+    }
+    resolvedPoints = [...new Set(resolvedPoints)].slice(0, 6);
+
+    if (resolvedPoints.length === 0) {
+      return res.status(400).json({ error: 'Nenhum ponto para aprofundar encontrado ainda.' });
+    }
+
+    let fileUri = course.geminiFile?.uri || null;
+    let mimeType = course.geminiFile?.mimeType || 'application/pdf';
+    if (course.isScanned && !fileUri && course.filePath && fs.existsSync(course.filePath)) {
+      const gf = await uploadPdfToGeminiFiles(course.filePath, course.title);
+      course.geminiFile = gf;
+      fileUri = gf.uri;
+      mimeType = gf.mimeType;
+    }
+
+    const insertAfterIdx = sourceLessonId
+      ? unit.lessons.findIndex((l) => l.id === sourceLessonId)
+      : unit.lessons.findIndex((l) => !l.completed);
+    const anchorIdx = insertAfterIdx >= 0 ? insertAfterIdx : Math.max(0, unit.lessons.length - 2);
+    const anchorLesson = unit.lessons[anchorIdx];
+
+    const { lessons: detourLessons } = await generateReinforcementLessons({
+      courseTitle: course.title,
+      unitNumber: unit.number,
+      pageStart: unit.pageStart,
+      pageEnd: unit.pageEnd,
+      detourAfterId: anchorLesson?.id || null,
+      focusPoints: resolvedPoints,
+      fileUri,
+      mimeType,
+    });
+
+    // Attach weak point ids to detour lessons so completing resolves them!
+    const wpIds = matchedWeakPoints.map((w) => w.id);
+    for (const dl of detourLessons) {
+      dl.weakPointIds = wpIds;
+    }
+    for (const wp of matchedWeakPoints) {
+      wp.reinforcementLessonIds = detourLessons.map((d) => d.id);
+    }
+
+    // Splice detour lessons right AFTER the anchor lesson (blocking the main path!)
+    unit.lessons.splice(anchorIdx + 1, 0, ...detourLessons);
+    unit.lessons.forEach((l, i) => {
+      l.order = i + 1;
+    });
+
+    saveDb();
+    res.json({ course, detourLessons, state: buildStatePayload(db) });
+  } catch (err) {
+    console.error('[reinforce]', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -614,6 +733,36 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
       db.questionHistory.length = 300;
     }
 
+    // Record weak points into the Deepening Report (Relatório de Aprofundamento)
+    let createdWeakPoint = null;
+    if (
+      (isDissertative && dissertativeResult && dissertativeResult.score < 7.5 && dissertativeResult.missingPoints?.length > 0) ||
+      (!isCorrect && !isDissertative)
+    ) {
+      if (!Array.isArray(db.weakPoints)) db.weakPoints = [];
+      createdWeakPoint = {
+        id: `wp-${crypto.randomBytes(4).toString('hex')}`,
+        courseId: found.course.id,
+        courseTitle: found.course.title,
+        unitId: found.unit.id,
+        unitTitle: found.unit.title,
+        lessonId: found.lesson.id,
+        lessonTitle: found.lesson.title,
+        questionType: question.questionType || 'multipla',
+        score: dissertativeResult?.score ?? 0,
+        prompt: question.prompt,
+        missingPoints: isDissertative
+          ? dissertativeResult.missingPoints
+          : [question.explanation],
+        pageRef: question.pageRef,
+        createdAt: new Date().toISOString(),
+        resolved: false,
+        reinforcementLessonIds: [],
+      };
+      db.weakPoints.unshift(createdWeakPoint);
+      if (db.weakPoints.length > 80) db.weakPoints.length = 80;
+    }
+
     newlyUnlockedBadges.push(...checkGlobalBadges(db));
     saveDb();
 
@@ -629,6 +778,7 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
       isFast,
       xpEarned,
       newCombo,
+      weakPoint: createdWeakPoint,
       dissertative: dissertativeResult
         ? {
             score: dissertativeResult.score,
@@ -679,6 +829,22 @@ app.post('/api/lessons/:courseId/:lessonId/complete', (req, res) => {
   if (stars === 3) {
     const perfBadge = unlockBadge(db, 'redemption');
     if (perfBadge) newlyUnlockedBadges.push(perfBadge);
+  }
+
+  // If this was a detour reinforcement lesson, resolve linked weak points!
+  if (found.lesson.isDetour && Array.isArray(db.weakPoints)) {
+    for (const wp of db.weakPoints) {
+      if (
+        (found.lesson.weakPointIds || []).includes(wp.id) ||
+        (wp.reinforcementLessonIds || []).includes(found.lesson.id)
+      ) {
+        const allReinforceDone = (wp.reinforcementLessonIds || []).every((rid) => {
+          const l = found.unit.lessons.find((x) => x.id === rid);
+          return !l || l.completed;
+        });
+        if (allReinforceDone) wp.resolved = true;
+      }
+    }
   }
 
   const allUnitDone = found.unit.lessons.every((l) => l.completed);

@@ -141,6 +141,7 @@ function defaultDb() {
     studyLog: {}, // YYYY-MM-DD -> stats
     courses: [],
     questionHistory: [], // capped at last 300 entries
+    weakPoints: [], // deepening report items generated from misses/dissertatives
   };
 }
 
@@ -167,6 +168,7 @@ export function loadDb() {
         studyLog: raw.studyLog || {},
         courses: Array.isArray(raw.courses) ? raw.courses : [],
         questionHistory: Array.isArray(raw.questionHistory) ? raw.questionHistory : [],
+        weakPoints: Array.isArray(raw.weakPoints) ? raw.weakPoints : [],
       };
       return dbCache;
     } catch (err) {
