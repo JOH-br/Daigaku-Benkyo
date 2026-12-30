@@ -725,6 +725,61 @@ export async function generateFreshQuestionsForLesson({
   return { questions, modelUsed: model };
 }
 
+export async function convertQuestionsToDissertative({
+  courseTitle,
+  unitTitle,
+  lesson,
+  fileUri = null,
+  mimeType = 'application/pdf',
+}) {
+  const existingTopics = (lesson.questions || []).map((q, i) => `${i + 1}. ${q.prompt}`).join('\n');
+  const teachingText = (lesson.teachings || [])
+    .map((t) => `- ${t.title}: ${t.content.slice(0, 300)}`)
+    .join('\n');
+
+  const prompt = `Você é um professor universitário brasileiro RIGOROSO. O aluno **PULOU etapas anteriores** e decidiu enfrentar diretamente o **Desafio Final ("${lesson.title}")** da unidade "${unitTitle}" (${courseTitle}).
+
+Por regra do curso, como ele pulou etapas, o Desafio agora é **100% DISSERTATIVO**!
+Transforme e aprofunde o desafio em exatamente **4 questões 100% DISSERTATIVAS** (\`questionType: "dissertativa"\`, dificuldade \`"dificil"\`, 120s cada), cobrindo TODOS os conceitos da unidade:
+
+Referência de tópicos:
+${teachingText}
+${existingTopics}
+
+Responda SOMENTE em JSON válido:
+{
+  "questions": [
+    {
+      "questionType": "dissertativa",
+      "difficulty": "dificil",
+      "prompt": "Questão dissertativa rigorosa exigindo análise, comparação e exemplo prático...",
+      "expectedPoints": ["Critério técnico 1", "Critério técnico 2", "Critério técnico 3"],
+      "modelAnswer": "Resposta exemplar completa de nota 10...",
+      "explanation": "Critérios exigidos na correção.",
+      "pageRef": "${lesson.pageRef}",
+      "professorQuipCorrect": "Pulou etapas e mesmo assim argumentou bem!",
+      "professorQuipHard": "Respeito total! Pulou tudo e gabaritou dissertativa!",
+      "professorQuipWrong": "Viu só? Pular etapas cobra seu preço — revise!",
+      "professorQuipSilly": "Pulou a base e veio com resposta rasa? Volta pra lousa!"
+    }
+  ]
+}`;
+
+  const parts = fileUri
+    ? [{ fileData: { mimeType, fileUri } }, { text: prompt }]
+    : [{ text: prompt }];
+
+  const { parsed, model } = await runWithFallback(parts, `Desafio 100% Dissertativo "${lesson.title}"`, 0.45);
+  const questions = (Array.isArray(parsed?.questions) ? parsed.questions : [])
+    .map((q) => normalizeQuestion({ ...q, questionType: 'dissertativa', difficulty: 'dificil' }, 'dificil', lesson.pageRef))
+    .filter(Boolean);
+
+  if (questions.length === 0) {
+    throw new Error('A IA não retornou questões dissertativas para o Desafio.');
+  }
+  return { questions, modelUsed: model };
+}
+
 export async function gradeDissertativeAnswer({
   question,
   studentAnswer,

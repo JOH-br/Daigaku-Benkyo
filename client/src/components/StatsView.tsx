@@ -3,23 +3,25 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Download,
   Loader2,
   ShieldAlert,
   Target,
   TrendingUp,
+  Upload,
 } from 'lucide-react';
 import { api } from '../api';
-import type { StatsResponse, WeakPoint } from '../types';
+import type { AppState, StatsResponse, WeakPoint } from '../types';
 
 interface StatsViewProps {
   weakPoints: WeakPoint[];
-  onCreateReinforcement: (wp: WeakPoint) => Promise<void>;
+  onStateUpdate: (st: AppState) => void;
 }
 
-export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onCreateReinforcement }) => {
+export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onStateUpdate }) => {
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [busyId, setBusyId] = useState<string | null>(null);
+  const [backupMsg, setBackupMsg] = useState<string | null>(null);
 
   useEffect(() => {
     api
@@ -138,37 +140,14 @@ export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onCreateReinfo
                     </div>
 
                     {!wp.resolved && !hasDetour && (
-                      <button
-                        className="btn btn-sm"
-                        style={{
-                          background: 'linear-gradient(135deg, #f97316, #ea580c)',
-                          color: '#fff',
-                        }}
-                        disabled={busyId === wp.id}
-                        onClick={async () => {
-                          setBusyId(wp.id);
-                          try {
-                            await onCreateReinforcement(wp);
-                          } finally {
-                            setBusyId(null);
-                          }
-                        }}
-                      >
-                        {busyId === wp.id ? (
-                          <>
-                            <Loader2 size={13} className="spin" /> Gerando reforço...
-                          </>
-                        ) : (
-                          <>
-                            <ShieldAlert size={13} /> Criar reforço na trilha
-                          </>
-                        )}
-                      </button>
+                      <span style={{ fontSize: 11, fontWeight: 700, color: '#fda4af' }}>
+                        Aguardando avaliação do Professor
+                      </span>
                     )}
 
                     {!wp.resolved && hasDetour && (
                       <span style={{ fontSize: 11, fontWeight: 700, color: '#fdba74' }}>
-                        Desvio já inserido no PATH →
+                        Reforço obrigatório ativo no PATH →
                       </span>
                     )}
                   </div>
@@ -240,6 +219,43 @@ export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onCreateReinfo
               </div>
             );
           })}
+        </div>
+      </div>
+
+      {/* Backup Export / Import */}
+      <div className="glass-card card-pad">
+        <div className="section-label">Backup do Progresso</div>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          <a
+            href="/api/backup/export"
+            download="daigaku-benkyo-backup.json"
+            className="btn btn-ghost btn-sm"
+            style={{ textDecoration: 'none' }}
+          >
+            <Download size={14} /> Exportar backup (.json)
+          </a>
+          <label className="btn btn-ghost btn-sm" style={{ cursor: 'pointer' }}>
+            <Upload size={14} /> Restaurar backup
+            <input
+              type="file"
+              accept="application/json"
+              hidden
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                if (!file) return;
+                try {
+                  const text = await file.text();
+                  const json = JSON.parse(text);
+                  const resp = await api.importBackup(json);
+                  onStateUpdate(resp.state);
+                  setBackupMsg('Backup restaurado com sucesso!');
+                } catch (err) {
+                  setBackupMsg(`Erro: ${(err as Error).message}`);
+                }
+              }}
+            />
+          </label>
+          {backupMsg && <small style={{ color: '#6ee7b7' }}>{backupMsg}</small>}
         </div>
       </div>
 

@@ -75,6 +75,7 @@ export interface Lesson {
   bestScore: number;
   stars: number;
   attempts: number;
+  forcedFullDissertative?: boolean;
 }
 
 export interface Unit {
@@ -160,7 +161,6 @@ export interface Profile {
   longestStreak: number;
   lastStudyDate: string | null;
   dailyGoalMinutes: number;
-  studyMode: 'free' | 'lives';
   hearts: number;
   maxHearts: number;
   soundEnabled: boolean;
@@ -246,6 +246,8 @@ export interface CompleteLessonResponse {
   stars: number;
   scorePct: number;
   allUnitDone: boolean;
+  autoReinforcementsCreated?: number;
+  autoReinforcementTitles?: string[];
   newlyUnlockedBadges: Badge[];
   course: Course;
   state: AppState;

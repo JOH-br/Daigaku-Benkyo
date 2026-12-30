@@ -9,6 +9,7 @@
     "dev:client": "npm --prefix client run dev",
     "dev": "concurrently -n server,client -c amber,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "build": "npm --prefix client run build",
+    "test": "node --test server/tests/rules.test.js",
     "start": "npm --prefix server start"
   },
   "devDependencies": {

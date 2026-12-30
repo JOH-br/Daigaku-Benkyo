@@ -13,17 +13,20 @@ import {
   buildMissions,
   checkGlobalBadges,
   computeLevel,
+  computeUnitAccess,
   getTodayLog,
   loadDb,
   refreshStreak,
   registerStudyActivity,
   saveDb,
   serializeCourseSummary,
+  shouldTriggerAutoReinforcement,
   todayKey,
   unlockBadge,
 } from './store.js';
 import { extractPagesRange, findMeaningfulChunk, inspectPdf } from './pdfService.js';
 import {
+  convertQuestionsToDissertative,
   generateFreshQuestionsForLesson,
   generateReinforcementLessons,
   generateUnitFromPdfFile,
@@ -472,82 +475,102 @@ app.post('/api/courses/:id/units/:unitId/regenerate', async (req, res) => {
   }
 });
 
-// Generate curved detour reinforcement lessons from deepening report / weak points
-app.post('/api/courses/:id/units/:unitId/reinforce', async (req, res) => {
+// ---------- BACKUP EXPORT / IMPORT ----------
+
+app.get('/api/backup/export', (_req, res) => {
+  const db = loadDb();
+  const safeCourses = db.courses.map((c) => {
+    const { geminiFile: _gf, ...rest } = c;
+    return rest;
+  });
+  res.setHeader('Content-Disposition', 'attachment; filename="daigaku-benkyo-backup.json"');
+  res.json({
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data: {
+      profile: db.profile,
+      badges: db.badges,
+      studyLog: db.studyLog,
+      questionHistory: db.questionHistory,
+      weakPoints: db.weakPoints || [],
+      courses: safeCourses,
+    },
+  });
+});
+
+app.post('/api/backup/import', (req, res) => {
+  try {
+    const payload = req.body?.data || req.body;
+    if (!payload || typeof payload !== 'object' || !payload.profile) {
+      return res.status(400).json({ error: 'Arquivo de backup inválido.' });
+    }
+    const db = loadDb();
+    db.profile = { ...db.profile, ...payload.profile };
+    db.badges = payload.badges || {};
+    db.studyLog = payload.studyLog || {};
+    db.questionHistory = Array.isArray(payload.questionHistory) ? payload.questionHistory : [];
+    db.weakPoints = Array.isArray(payload.weakPoints) ? payload.weakPoints : [];
+    if (Array.isArray(payload.courses)) {
+      db.courses = payload.courses;
+    }
+    saveDb();
+    res.json({ ok: true, state: buildStatePayload(db) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Strict entry gate for a lesson: enforces sequential locking, detour blocking & 100% dissertative Boss when skipping!
+app.post('/api/lessons/:courseId/:lessonId/start', async (req, res) => {
   try {
     const db = loadDb();
-    const course = db.courses.find((c) => c.id === req.params.id);
-    if (!course) return res.status(404).json({ error: 'Curso não encontrado.' });
-    const unit = course.units.find((u) => u.id === req.params.unitId);
-    if (!unit) return res.status(404).json({ error: 'Unidade não encontrada.' });
+    const found = findLesson(db, req.params.courseId, req.params.lessonId);
+    if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
 
-    const { sourceLessonId, weakPointIds = [], focusPoints = [] } = req.body || {};
-    let resolvedPoints = Array.isArray(focusPoints)
-      ? focusPoints.map((p) => String(p).trim()).filter(Boolean)
-      : [];
+    const accessList = computeUnitAccess(found.unit);
+    const access = accessList.find((a) => a.lessonId === found.lesson.id);
+    if (!access || !access.unlocked) {
+      return res.status(403).json({
+        error: access?.blockedByDetour
+          ? 'Bloqueado! Conclua a aula de reforço obrigatória antes de avançar.'
+          : 'Conclua o passo anterior primeiro para desbloquear esta lição.',
+      });
+    }
 
-    const matchedWeakPoints = (db.weakPoints || []).filter(
-      (w) =>
-        (weakPointIds.length > 0 && weakPointIds.includes(w.id)) ||
-        (weakPointIds.length === 0 && sourceLessonId && w.lessonId === sourceLessonId && !w.resolved),
-    );
-
-    if (resolvedPoints.length === 0) {
-      for (const wp of matchedWeakPoints) {
-        resolvedPoints.push(...(wp.missingPoints || []));
+    let payloadLesson = found.lesson;
+    if (access.forcedFullDissertative) {
+      if (!Array.isArray(found.lesson.bossEssayQuestions) || found.lesson.bossEssayQuestions.length === 0) {
+        let fileUri = found.course.geminiFile?.uri || null;
+        let mimeType = found.course.geminiFile?.mimeType || 'application/pdf';
+        if (found.course.isScanned && !fileUri && found.course.filePath && fs.existsSync(found.course.filePath)) {
+          const gf = await uploadPdfToGeminiFiles(found.course.filePath, found.course.title);
+          found.course.geminiFile = gf;
+          fileUri = gf.uri;
+          mimeType = gf.mimeType;
+        }
+        const { questions } = await convertQuestionsToDissertative({
+          courseTitle: found.course.title,
+          unitTitle: found.unit.title,
+          lesson: found.lesson,
+          fileUri,
+          mimeType,
+        });
+        found.lesson.bossEssayQuestions = questions;
+        saveDb();
       }
-    }
-    resolvedPoints = [...new Set(resolvedPoints)].slice(0, 6);
-
-    if (resolvedPoints.length === 0) {
-      return res.status(400).json({ error: 'Nenhum ponto para aprofundar encontrado ainda.' });
-    }
-
-    let fileUri = course.geminiFile?.uri || null;
-    let mimeType = course.geminiFile?.mimeType || 'application/pdf';
-    if (course.isScanned && !fileUri && course.filePath && fs.existsSync(course.filePath)) {
-      const gf = await uploadPdfToGeminiFiles(course.filePath, course.title);
-      course.geminiFile = gf;
-      fileUri = gf.uri;
-      mimeType = gf.mimeType;
+      payloadLesson = {
+        ...found.lesson,
+        questions: found.lesson.bossEssayQuestions,
+        forcedFullDissertative: true,
+      };
     }
 
-    const insertAfterIdx = sourceLessonId
-      ? unit.lessons.findIndex((l) => l.id === sourceLessonId)
-      : unit.lessons.findIndex((l) => !l.completed);
-    const anchorIdx = insertAfterIdx >= 0 ? insertAfterIdx : Math.max(0, unit.lessons.length - 2);
-    const anchorLesson = unit.lessons[anchorIdx];
-
-    const { lessons: detourLessons } = await generateReinforcementLessons({
-      courseTitle: course.title,
-      unitNumber: unit.number,
-      pageStart: unit.pageStart,
-      pageEnd: unit.pageEnd,
-      detourAfterId: anchorLesson?.id || null,
-      focusPoints: resolvedPoints,
-      fileUri,
-      mimeType,
+    res.json({
+      lesson: payloadLesson,
+      forcedFullDissertative: Boolean(access.forcedFullDissertative),
     });
-
-    // Attach weak point ids to detour lessons so completing resolves them!
-    const wpIds = matchedWeakPoints.map((w) => w.id);
-    for (const dl of detourLessons) {
-      dl.weakPointIds = wpIds;
-    }
-    for (const wp of matchedWeakPoints) {
-      wp.reinforcementLessonIds = detourLessons.map((d) => d.id);
-    }
-
-    // Splice detour lessons right AFTER the anchor lesson (blocking the main path!)
-    unit.lessons.splice(anchorIdx + 1, 0, ...detourLessons);
-    unit.lessons.forEach((l, i) => {
-      l.order = i + 1;
-    });
-
-    saveDb();
-    res.json({ course, detourLessons, state: buildStatePayload(db) });
   } catch (err) {
-    console.error('[reinforce]', err);
+    console.error('[lesson-start]', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -604,7 +627,9 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
       timeSpent = 0,
       currentCombo = 0,
     } = req.body || {};
-    const question = found.lesson.questions.find((q) => q.id === questionId);
+    const question =
+      found.lesson.questions.find((q) => q.id === questionId) ||
+      (found.lesson.bossEssayQuestions || []).find((q) => q.id === questionId);
     if (!question) return res.status(404).json({ error: 'Questão não encontrada.' });
 
     const isDissertative = question.questionType === 'dissertativa';
@@ -687,7 +712,7 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
       newCombo = 0;
       expression = 'timeout';
       professorMessage = 'Acabou o tempo! Na prova o relógio não espera — vamos revisar esse conceito.';
-      if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+      if (db.profile.hearts > 0) {
         db.profile.hearts -= 1;
       }
     } else {
@@ -701,7 +726,7 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
         expression = 'wrong';
         professorMessage = dissertativeResult?.professorMessage || question.professorQuipWrong;
       }
-      if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+      if (db.profile.hearts > 0) {
         db.profile.hearts -= 1;
       }
     }
@@ -796,20 +821,89 @@ app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
   }
 });
 
-app.post('/api/lessons/:courseId/:lessonId/complete', (req, res) => {
+app.post('/api/lessons/:courseId/:lessonId/complete', async (req, res) => {
   const db = loadDb();
   const found = findLesson(db, req.params.courseId, req.params.lessonId);
   if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
 
-  const { correctCount = 0, totalCount = 1 } = req.body || {};
+  const { correctCount = 0, totalCount = 1, hadLowDissertative = false } = req.body || {};
   const ratio = Math.max(0, Math.min(1, correctCount / Math.max(1, totalCount)));
+  const scorePct = Math.round(ratio * 100);
   const stars = ratio >= 1 ? 3 : ratio >= 0.7 ? 2 : ratio >= 0.4 ? 1 : 0;
+
+  // PROFESSOR DECIDES AUTOMATICALLY: if performance is below standard,
+  // generate mandatory reinforcement detour lessons blocking ALL remaining steps (including Boss!)
+  let autoReinforcements = [];
+  const openLessonWeakPoints = (db.weakPoints || []).filter(
+    (w) => w.lessonId === found.lesson.id && !w.resolved && (w.reinforcementLessonIds || []).length === 0,
+  );
+  const needsAutoReinforcement = shouldTriggerAutoReinforcement({
+    scorePct,
+    hadLowDissertative: hadLowDissertative || openLessonWeakPoints.some((w) => w.questionType === 'dissertativa' && w.score < 6),
+    isDetour: Boolean(found.lesson.isDetour || found.lesson.type === 'reinforcement'),
+  });
+
+  if (needsAutoReinforcement) {
+    try {
+      const focusPoints = [
+        ...new Set(
+          openLessonWeakPoints.flatMap((w) => w.missingPoints || []),
+        ),
+      ].slice(0, 6);
+      if (focusPoints.length === 0) {
+        focusPoints.push(`Revisão aprofundada dos conceitos de "${found.lesson.title}" (${found.lesson.pageRef})`);
+      }
+
+      let fileUri = found.course.geminiFile?.uri || null;
+      let mimeType = found.course.geminiFile?.mimeType || 'application/pdf';
+      if (found.course.isScanned && !fileUri && found.course.filePath && fs.existsSync(found.course.filePath)) {
+        const gf = await uploadPdfToGeminiFiles(found.course.filePath, found.course.title);
+        found.course.geminiFile = gf;
+        fileUri = gf.uri;
+        mimeType = gf.mimeType;
+      }
+
+      const { lessons: detourLessons } = await generateReinforcementLessons({
+        courseTitle: found.course.title,
+        unitNumber: found.unit.number,
+        pageStart: found.unit.pageStart,
+        pageEnd: found.unit.pageEnd,
+        detourAfterId: found.lesson.id,
+        focusPoints,
+        fileUri,
+        mimeType,
+      });
+
+      const wpIds = openLessonWeakPoints.map((w) => w.id);
+      for (const dl of detourLessons) {
+        dl.weakPointIds = wpIds;
+      }
+      for (const wp of openLessonWeakPoints) {
+        wp.reinforcementLessonIds = detourLessons.map((d) => d.id);
+      }
+
+      const lessonIdx = found.unit.lessons.findIndex((l) => l.id === found.lesson.id);
+      const insertPos = Math.min(found.unit.lessons.length, Math.max(0, lessonIdx + 1));
+      // If Boss was completed/failed poorly, place reinforcement BEFORE the Boss!
+      const finalPos = found.lesson.type === 'boss' ? Math.max(0, lessonIdx) : insertPos;
+      found.unit.lessons.splice(finalPos, 0, ...detourLessons);
+      found.unit.lessons.forEach((l, i) => {
+        l.order = i + 1;
+      });
+      autoReinforcements = detourLessons;
+    } catch (err) {
+      console.warn('[auto-reinforce] Falha ao gerar reforço automático:', err.message);
+    }
+  }
 
   const firstTime = !found.lesson.completed;
   found.lesson.attempts = (found.lesson.attempts || 0) + 1;
-  found.lesson.completed = true;
-  if (ratio * 100 > (found.lesson.bestScore || 0)) {
-    found.lesson.bestScore = Math.round(ratio * 100);
+  // If Boss triggered auto-reinforcement, don't mark Boss mastered yet
+  if (!(found.lesson.type === 'boss' && autoReinforcements.length > 0)) {
+    found.lesson.completed = true;
+  }
+  if (scorePct > (found.lesson.bestScore || 0)) {
+    found.lesson.bestScore = scorePct;
   }
   if (stars > (found.lesson.stars || 0)) {
     found.lesson.stars = stars;
@@ -859,8 +953,10 @@ app.post('/api/lessons/:courseId/:lessonId/complete', (req, res) => {
   res.json({
     bonusXp,
     stars,
-    scorePct: Math.round(ratio * 100),
+    scorePct,
     allUnitDone,
+    autoReinforcementsCreated: autoReinforcements.length,
+    autoReinforcementTitles: autoReinforcements.map((d) => d.title),
     newlyUnlockedBadges,
     course: found.course,
     state: buildStatePayload(db),
@@ -892,13 +988,10 @@ app.post('/api/study-time', (req, res) => {
 
 app.patch('/api/profile', (req, res) => {
   const db = loadDb();
-  const { dailyGoalMinutes, studyMode, soundEnabled, theme, activeCourseId } = req.body || {};
+  const { dailyGoalMinutes, soundEnabled, theme, activeCourseId } = req.body || {};
 
   if (dailyGoalMinutes !== undefined && ALLOWED_GOALS.includes(Number(dailyGoalMinutes))) {
     db.profile.dailyGoalMinutes = Number(dailyGoalMinutes);
-  }
-  if (studyMode === 'free' || studyMode === 'lives') {
-    db.profile.studyMode = studyMode;
   }
   if (typeof soundEnabled === 'boolean') {
     db.profile.soundEnabled = soundEnabled;

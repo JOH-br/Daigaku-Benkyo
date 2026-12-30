@@ -109,24 +109,23 @@ export const api = {
       },
     ),
 
-  createReinforcement: (
-    courseId: string,
-    unitId: string,
-    payload: { sourceLessonId?: string; weakPointIds?: string[]; focusPoints?: string[] },
-  ) =>
-    request<{ course: Course; detourLessons: Course['units'][0]['lessons']; state: AppState }>(
-      `/api/courses/${courseId}/units/${unitId}/reinforce`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      },
+  startLesson: (courseId: string, lessonId: string) =>
+    request<{ lesson: Course['units'][0]['lessons'][0]; forcedFullDissertative: boolean }>(
+      `/api/lessons/${courseId}/${lessonId}/start`,
+      { method: 'POST' },
     ),
+
+  importBackup: (data: unknown) =>
+    request<{ ok: boolean; state: AppState }>('/api/backup/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+    }),
 
   completeLesson: (
     courseId: string,
     lessonId: string,
-    payload: { correctCount: number; totalCount: number },
+    payload: { correctCount: number; totalCount: number; hadLowDissertative?: boolean },
   ) =>
     request<CompleteLessonResponse>(`/api/lessons/${courseId}/${lessonId}/complete`, {
       method: 'POST',
@@ -148,7 +147,6 @@ export const api = {
 
   updateProfile: (payload: {
     dailyGoalMinutes?: number;
-    studyMode?: 'free' | 'lives';
     soundEnabled?: boolean;
     theme?: 'dark' | 'light';
     activeCourseId?: string;

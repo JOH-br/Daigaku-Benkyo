@@ -19,9 +19,9 @@ import type { Course, Lesson } from '../types';
 
 interface PathViewProps {
   course: Course;
-  studyMode: 'free' | 'lives';
   generatingUnit: boolean;
   regeneratingUnitId: string | null;
+  startingLessonId: string | null;
   onStartLesson: (lesson: Lesson) => void;
   onGenerateNextUnit: (payload?: {
     startPage?: number;
@@ -49,9 +49,9 @@ const DENSITY_OPTIONS = [
 
 export const PathView: React.FC<PathViewProps> = ({
   course,
-  studyMode,
   generatingUnit,
   regeneratingUnitId,
+  startingLessonId,
   onStartLesson,
   onGenerateNextUnit,
   onRegenerateUnit,
@@ -317,22 +317,33 @@ export const PathView: React.FC<PathViewProps> = ({
 
               {unit.lessons.map((lesson, idx) => {
                 const { x, y, isDetour } = coords[idx];
+                const unitFirstPendingIdx = unit.lessons.findIndex((l) => !l.completed);
                 const isFirstPending = lesson.id === firstPendingId;
-                const prevDone = idx === 0 || unit.lessons[idx - 1].completed;
-                const blockedByDetour =
-                  firstOpenDetourIdx !== -1 && idx > firstOpenDetourIdx && !lesson.completed;
-                const isUnlocked =
-                  !blockedByDetour &&
-                  (studyMode === 'free' || lesson.completed || isFirstPending || prevDone || isDetour);
                 const isBoss = lesson.type === 'boss';
+                const hasSkippedPrev = isBoss && unit.lessons.slice(0, idx).some((p) => !p.completed);
+
+                // STRICT RULE:
+                // 1) If ANY incomplete reinforcement detour exists, ALL steps (including Boss!) are locked except the active reinforcement.
+                // 2) Otherwise, strictly ONE step at a time (plus completed steps for review).
+                // 3) EXCEPT the final Boss Challenge, which is accessible ahead of time — BUT becomes 100% dissertative!
+                const blockedByDetour =
+                  firstOpenDetourIdx !== -1 && idx !== firstOpenDetourIdx && !lesson.completed;
+                const isUnlocked =
+                  firstOpenDetourIdx !== -1
+                    ? lesson.completed || idx === firstOpenDetourIdx
+                    : lesson.completed || idx === unitFirstPendingIdx || isBoss;
+
+                const isStarting = startingLessonId === lesson.id;
 
                 const bg = lesson.completed
                   ? 'linear-gradient(145deg, #10b981, #047857)'
                   : isDetour
                     ? 'linear-gradient(145deg, #f97316, #c2410c)'
                     : isBoss
-                      ? 'linear-gradient(145deg, #f59e0b, #b45309)'
-                      : isFirstPending
+                      ? hasSkippedPrev
+                        ? 'linear-gradient(145deg, #9333ea, #b45309)'
+                        : 'linear-gradient(145deg, #f59e0b, #b45309)'
+                      : idx === unitFirstPendingIdx
                         ? `linear-gradient(145deg, #f59e0b, ${unit.color})`
                         : `linear-gradient(145deg, ${unit.color}, #312e81)`;
 
@@ -345,7 +356,7 @@ export const PathView: React.FC<PathViewProps> = ({
                       left: `${(x / STAGE_W) * 100}%`,
                       top: y,
                       transform: 'translate(-50%, -44px)',
-                      width: 210,
+                      width: 218,
                     }}
                     initial={{ opacity: 0, scale: 0.88 }}
                     animate={{ opacity: 1, scale: 1 }}
@@ -353,10 +364,22 @@ export const PathView: React.FC<PathViewProps> = ({
                   >
                     {isDetour && !lesson.completed && (
                       <div className="detour-pill">
-                        <AlertTriangle size={11} /> Desvio de Reforço
+                        <AlertTriangle size={11} /> Reforço Obrigatório
                       </div>
                     )}
-                    {isFirstPending && !isDetour && (
+                    {isBoss && hasSkippedPrev && isUnlocked && !lesson.completed && (
+                      <div
+                        className="detour-pill"
+                        style={{
+                          background: 'rgba(147, 51, 234, 0.28)',
+                          borderColor: 'rgba(192, 132, 252, 0.65)',
+                          color: '#e9d5ff',
+                        }}
+                      >
+                        100% Dissertativo se pular
+                      </div>
+                    )}
+                    {isFirstPending && !isDetour && firstOpenDetourIdx === -1 && (
                       <div className="node-start-pill">COMEÇAR</div>
                     )}
                     <button
@@ -364,15 +387,21 @@ export const PathView: React.FC<PathViewProps> = ({
                         !isUnlocked ? 'locked' : ''
                       } ${isFirstPending || (isDetour && idx === firstOpenDetourIdx) ? 'current' : ''}`}
                       style={{ background: isUnlocked ? bg : undefined }}
-                      disabled={!isUnlocked}
+                      disabled={!isUnlocked || isStarting}
                       onClick={() => onStartLesson(lesson)}
                       title={
                         blockedByDetour
-                          ? 'Conclua a aula de reforço anterior para liberar este passo.'
-                          : lesson.description
+                          ? 'Conclua o reforço obrigatório do Professor para liberar este passo.'
+                          : !isUnlocked
+                            ? 'Conclua o passo anterior primeiro.'
+                            : isBoss && hasSkippedPrev
+                              ? 'Desafio liberado antecipadamente — como você pulou etapas, será 100% dissertativo!'
+                              : lesson.description
                       }
                     >
-                      {!isUnlocked ? (
+                      {isStarting ? (
+                        <Loader2 size={28} className="spin" color="#fff" />
+                      ) : !isUnlocked ? (
                         <Lock size={28} />
                       ) : lesson.completed ? (
                         isBoss ? (
@@ -396,11 +425,11 @@ export const PathView: React.FC<PathViewProps> = ({
                       <small>
                         {blockedByDetour
                           ? 'Bloqueado pelo reforço'
-                          : `${lesson.pageRef} · +${lesson.xpReward} XP · ${lesson.questions.length} q.${
-                              lesson.questions.some((q) => q.questionType === 'dissertativa')
-                                ? ' · c/ diss.'
-                                : ''
-                            }`}
+                          : !isUnlocked
+                            ? 'Conclua o passo anterior'
+                            : isBoss && hasSkippedPrev
+                              ? 'Desafio 100% Dissertativo'
+                              : `${lesson.pageRef} · +${lesson.xpReward} XP · ${lesson.questions.length} q.`}
                       </small>
                       {lesson.completed && (
                         <div className="node-stars">

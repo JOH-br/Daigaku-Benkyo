@@ -128,12 +128,13 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const [feedback, setFeedback] = useState<AnswerResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [refreshingQuestions, setRefreshingQuestions] = useState(false);
-  const [creatingReinforce, setCreatingReinforce] = useState(false);
-  const [reinforceCreatedMsg, setReinforceCreatedMsg] = useState<string | null>(null);
+  const [hadLowDissertative, setHadLowDissertative] = useState(false);
 
   const [expression, setExpression] = useState<ProfessorExpression>('idle');
   const [profMessage, setProfMessage] = useState<string>(
-    'Leia ou clique em "Ouvir" para eu explicar a lição e as dicas antes do cronômetro!',
+    lesson.forcedFullDissertative
+      ? 'Você pulou etapas para vir direto ao Desafio! Agora todas as questões são 100% dissertativas.'
+      : 'Leia ou clique em "Ouvir" para eu explicar a lição e as dicas antes do cronômetro!',
   );
 
   // Track neural TTS speaking + loading state for Professor 3D lip-sync
@@ -149,6 +150,8 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     stars: number;
     scorePct: number;
     allUnitDone: boolean;
+    autoReinforcementsCreated?: number;
+    autoReinforcementTitles?: string[];
   } | null>(null);
 
   const currentQuestion = phase === 'quiz' ? questions[questionIndex] : null;
@@ -182,7 +185,6 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     setSelectedDisplayIdx(null);
     setEssayText('');
     setFeedback(null);
-    setReinforceCreatedMsg(null);
     setExpression(
       currentQuestion.questionType === 'dissertativa' || currentQuestion.difficulty === 'dificil'
         ? 'thinking'
@@ -276,6 +278,9 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       setCombo(resp.newCombo);
       setEarnedXpTotal((x) => x + resp.xpEarned);
       if (resp.correct) setCorrectCount((c) => c + 1);
+      if (resp.dissertative && resp.dissertative.score < 6) {
+        setHadLowDissertative(true);
+      }
       setExpression(resp.expression);
       setProfMessage(resp.professorMessage);
       onStateUpdate(resp.state, resp.newlyUnlockedBadges);
@@ -321,33 +326,6 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     }
   }
 
-  async function handleCreateReinforcement() {
-    if (!feedback?.weakPoint || creatingReinforce) return;
-    setCreatingReinforce(true);
-    setExpression('thinking');
-    setProfMessage('Criando um desvio curvo de reforço na trilha focado exatamente nos seus pontos fracos...');
-    try {
-      const resp = await api.createReinforcement(courseId, unitId, {
-        sourceLessonId: lesson.id,
-        weakPointIds: [feedback.weakPoint.id],
-        focusPoints: feedback.weakPoint.missingPoints,
-      });
-      onCourseUpdate(resp.course);
-      onStateUpdate(resp.state);
-      setReinforceCreatedMsg(
-        `${resp.detourLessons.length} aula(s) de reforço inserida(s) na trilha! Elas bloqueiam o próximo passo até você dominá-las.`,
-      );
-      setExpression('correct');
-      setProfMessage('Pronto! Quando voltar para o PATH você vai ver a curva de reforço esperando.');
-      sound.celebrate(soundOn);
-    } catch (err) {
-      setProfMessage((err as Error).message);
-      setExpression('wrong');
-    } finally {
-      setCreatingReinforce(false);
-    }
-  }
-
   async function handleNext() {
     speech.stop();
     sound.click(soundOn);
@@ -363,8 +341,8 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     }
 
     if (phase === 'quiz') {
-      if (appState.profile.studyMode === 'lives' && appState.profile.hearts <= 0) {
-        setProfMessage('Suas vidas acabaram! Recarregue ou ative o modo Estudo Livre para continuar.');
+      if (appState.profile.hearts <= 0) {
+        setProfMessage('Suas vidas acabaram! Recarregue os corações para continuar a lição.');
         return;
       }
 
@@ -372,32 +350,46 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         setQuestionIndex(questionIndex + 1);
         setStepIndex(teachings.length + questionIndex + 1);
       } else {
+        setSubmitting(true);
+        setProfMessage('Avaliando seu desempenho final na lição...');
         try {
           const done = await api.completeLesson(courseId, lesson.id, {
             correctCount,
             totalCount: questions.length,
+            hadLowDissertative,
           });
           setSummaryData({
             bonusXp: done.bonusXp,
             stars: done.stars,
             scorePct: done.scorePct,
             allUnitDone: done.allUnitDone,
+            autoReinforcementsCreated: done.autoReinforcementsCreated,
+            autoReinforcementTitles: done.autoReinforcementTitles,
           });
           setEarnedXpTotal((x) => x + done.bonusXp);
           setPhase('summary');
-          setExpression('celebrating');
-          setProfMessage(
-            done.stars === 3
-              ? 'Gabaritou 100%! Você honrou o Daigaku no Benkyō!'
-              : done.allUnitDone
-                ? 'Unidade INTEIRA concluída! Você é fera demais!'
-                : 'Lição finalizada com sucesso! Quer refazer com questões inéditas ou avançar?',
-          );
+          if ((done.autoReinforcementsCreated || 0) > 0) {
+            setExpression('wrong_silly');
+            setProfMessage(
+              `Seu desempenho ficou abaixo do esperado. Adicionei ${done.autoReinforcementsCreated} aula(s) de reforço obrigatória(s) bloqueando todos os passos (até o Desafio)!`,
+            );
+          } else {
+            setExpression('celebrating');
+            setProfMessage(
+              done.stars === 3
+                ? 'Gabaritou 100%! Você honrou o Daigaku no Benkyō!'
+                : done.allUnitDone
+                  ? 'Unidade INTEIRA concluída! Você é fera demais!'
+                  : 'Lição aprovada! O próximo passo do PATH está liberado.',
+            );
+          }
           sound.celebrate(soundOn);
           onCourseUpdate(done.course);
           onStateUpdate(done.state, done.newlyUnlockedBadges);
         } catch (err) {
           setProfMessage((err as Error).message);
+        } finally {
+          setSubmitting(false);
         }
       }
     }
@@ -413,11 +405,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     timeLeft <= 6 ? '#fb7185' : timeLeft <= maxTime * 0.4 ? '#f59e0b' : '#10b981';
   const ringRadius = 24;
   const ringCircumference = 2 * Math.PI * ringRadius;
-  const outOfHearts =
-    appState.profile.studyMode === 'lives' &&
-    appState.profile.hearts <= 0 &&
-    feedback &&
-    !feedback.correct;
+  const outOfHearts = appState.profile.hearts <= 0 && feedback && !feedback.correct;
 
   const currentCard = phase === 'teach' ? teachings[stepIndex] : null;
   const fullCardSpeech = currentCard
@@ -488,14 +476,10 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         )}
 
         <div className="hud-pill">
-          {appState.profile.studyMode === 'lives' ? (
-            <>
-              <Heart size={15} color="#fb7185" fill="#fb7185" />
-              <span className="mono">{appState.profile.hearts}</span>
-            </>
-          ) : (
-            <span style={{ color: 'var(--sky)', fontSize: 12 }}>Livre ∞</span>
-          )}
+          <Heart size={15} color="#fb7185" fill="#fb7185" />
+          <span className="mono">
+            {appState.profile.hearts}/{appState.profile.maxHearts}
+          </span>
         </div>
       </div>
 
@@ -970,76 +954,35 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     <div
                       style={{
                         marginTop: 12,
-                        padding: '12px 14px',
+                        padding: '10px 14px',
                         borderRadius: 12,
                         background: 'rgba(249, 115, 22, 0.14)',
                         border: '1px solid rgba(249, 115, 22, 0.42)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 12,
-                        flexWrap: 'wrap',
+                        fontSize: 12.5,
+                        lineHeight: 1.45,
                       }}
                     >
-                      <div style={{ fontSize: 12.5, lineHeight: 1.45, flex: '1 1 220px' }}>
-                        <strong style={{ color: '#fdba74' }}>
-                          <ShieldAlert size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
-                          Registrado no Relatório de Aprofundamento!
-                        </strong>{' '}
-                        {reinforceCreatedMsg ? (
-                          <span style={{ color: '#6ee7b7' }}>{reinforceCreatedMsg}</span>
-                        ) : (
-                          'Quer que o Professor crie uma curva de reforço bloqueando o próximo passo até dominar isso?'
-                        )}
-                      </div>
-                      {!reinforceCreatedMsg && (
-                        <button
-                          className="btn btn-sm"
-                          style={{
-                            background: 'linear-gradient(135deg, #f97316, #ea580c)',
-                            color: '#fff',
-                          }}
-                          disabled={creatingReinforce}
-                          onClick={handleCreateReinforcement}
-                        >
-                          {creatingReinforce ? (
-                            <>
-                              <Loader2 size={13} className="spin" /> Gerando reforço...
-                            </>
-                          ) : (
-                            <>
-                              <ShieldAlert size={13} /> Gerar reforço na trilha
-                            </>
-                          )}
-                        </button>
-                      )}
+                      <strong style={{ color: '#fdba74' }}>
+                        <ShieldAlert size={14} style={{ verticalAlign: 'middle', marginRight: 5 }} />
+                        Registrado na avaliação do Professor!
+                      </strong>{' '}
+                      Se o desempenho final ficar abaixo do esperado, o Professor gerará reforço
+                      obrigatório automaticamente bloqueando toda a trilha.
                     </div>
                   )}
 
                   <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
                     {outOfHearts ? (
-                      <>
-                        <button
-                          className="btn btn-primary"
-                          onClick={async () => {
-                            const r = await api.refillHearts();
-                            onStateUpdate(r.state);
-                            handleNext();
-                          }}
-                        >
-                          <RotateCcw size={15} /> Recarregar 5 vidas
-                        </button>
-                        <button
-                          className="btn btn-indigo"
-                          onClick={async () => {
-                            const r = await api.updateProfile({ studyMode: 'free' });
-                            onStateUpdate(r.state);
-                            handleNext();
-                          }}
-                        >
-                          Ativar Estudo Livre ∞
-                        </button>
-                      </>
+                      <button
+                        className="btn btn-primary"
+                        onClick={async () => {
+                          const r = await api.refillHearts();
+                          onStateUpdate(r.state);
+                          handleNext();
+                        }}
+                      >
+                        <RotateCcw size={15} /> Recarregar 5 vidas
+                      </button>
                     ) : (
                       <button
                         className={`btn ${feedback.correct ? 'btn-emerald' : 'btn-primary'}`}
@@ -1086,6 +1029,35 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
               <p style={{ margin: '0 0 24px', color: 'var(--text-muted)', fontSize: 15 }}>
                 Você acertou <strong>{correctCount}</strong> de <strong>{questions.length}</strong> questões ({summaryData.scorePct}%)
               </p>
+
+              {(summaryData.autoReinforcementsCreated || 0) > 0 && (
+                <div
+                  style={{
+                    maxWidth: 480,
+                    margin: '0 auto 22px',
+                    padding: '14px 16px',
+                    borderRadius: 14,
+                    background: 'rgba(249, 115, 22, 0.16)',
+                    border: '1px solid rgba(249, 115, 22, 0.5)',
+                    textAlign: 'left',
+                    fontSize: 13.5,
+                  }}
+                >
+                  <strong style={{ color: '#fdba74', display: 'block', marginBottom: 4 }}>
+                    <ShieldAlert size={15} style={{ verticalAlign: 'middle', marginRight: 6 }} />
+                    Reforço Obrigatório Adicionado pelo Professor!
+                  </strong>
+                  <p style={{ margin: '0 0 6px', color: 'var(--text)' }}>
+                    Todos os passos seguintes (incluindo o Desafio Final) estão bloqueados até você
+                    concluir:
+                  </p>
+                  <ul style={{ margin: 0, paddingLeft: 18, color: '#fde68a' }}>
+                    {(summaryData.autoReinforcementTitles || []).map((t, i) => (
+                      <li key={i}>{t}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
 
               <div
                 style={{

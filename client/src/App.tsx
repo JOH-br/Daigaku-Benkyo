@@ -8,7 +8,6 @@ import {
   FilePlus2,
   Flame,
   Heart,
-  Infinity as InfinityIcon,
   Loader2,
   Map as MapIcon,
   Moon,
@@ -42,20 +41,7 @@ import type {
 type Tab = 'path' | 'badges' | 'stats';
 
 const DEMO_EXPRESSIONS: Array<{ expr: ProfessorExpression; msg: string }> = [
-  { expr: 'idle', msg: 'Bora estudar! Clique em mim se quiser testar minhas expressões faciais.' },
-  { expr: 'correct', msg: 'Muito bem! Você pegou a ideia certinho.' },
-  {
-    expr: 'correct_hard',
-    msg: 'CARAMBA! Acertou uma nível prova difícil (1m30)! Orgulho da faculdade!',
-  },
-  {
-    expr: 'wrong_silly',
-    msg: 'Ôpa! Desci os óculos pra conferir... erro bobo nessa básica, hein?!',
-  },
-  { expr: 'wrong', msg: 'Essa exige atenção ao detalhe — vamos revisar juntos sem desanimar.' },
-  { expr: 'timeout', msg: 'EITA! O cronômetro zerou! Na prova o tempo voa!' },
-  { expr: 'thinking', msg: 'Hmm... analisando os tópicos do seu PDF para montar o próximo desafio.' },
-  { expr: 'celebrating', msg: 'Unidade dominada! Você tá voando no Daigaku no Benkyō!' },
+  { expr: 'idle', msg: 'Conclua um passo por vez. Se pular direto para o Desafio, ele será 100% dissertativo!' },
 ];
 
 function formatGoalLabel(min: number) {
@@ -79,6 +65,7 @@ export default function App() {
   const [showUpload, setShowUpload] = useState(false);
   const [generatingUnit, setGeneratingUnit] = useState(false);
   const [regeneratingUnitId, setRegeneratingUnitId] = useState<string | null>(null);
+  const [startingLessonId, setStartingLessonId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [badgeToast, setBadgeToast] = useState<Badge | null>(null);
   const [mainSpeaking, setMainSpeaking] = useState(false);
@@ -217,20 +204,18 @@ export default function App() {
     }
   }
 
-  async function handleCreateReinforcementFromReport(wp: AppState['weakPoints'][0]) {
+  async function handleStartLesson(lesson: Lesson) {
+    if (!activeCourse) return;
     setError(null);
+    setStartingLessonId(lesson.id);
     try {
-      const resp = await api.createReinforcement(wp.courseId, wp.unitId, {
-        sourceLessonId: wp.lessonId,
-        weakPointIds: [wp.id],
-        focusPoints: wp.missingPoints,
-      });
-      setAppState(resp.state);
-      setActiveCourse(resp.course);
-      setTab('path');
-      sound.celebrate(appState?.profile.soundEnabled ?? true);
+      const resp = await api.startLesson(activeCourse.id, lesson.id);
+      sound.click(appState?.profile.soundEnabled ?? true);
+      setActiveLesson(resp.lesson);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setStartingLessonId(null);
     }
   }
 
@@ -329,30 +314,13 @@ export default function App() {
             <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>Nv.{profile.level}</span>
           </div>
 
-          {/* Free Study vs Lives toggle */}
-          <button
-            className={`hud-pill clickable ${profile.studyMode === 'free' ? 'mode-free' : 'mode-lives'}`}
-            onClick={async () => {
-              const nextMode = profile.studyMode === 'free' ? 'lives' : 'free';
-              const r = await api.updateProfile({ studyMode: nextMode });
-              setAppState(r.state);
-              sound.click(profile.soundEnabled);
-            }}
-            title="Alternar entre Estudo Livre (sem limite) e Modo Vidas (5 corações)"
-          >
-            {profile.studyMode === 'free' ? (
-              <>
-                <InfinityIcon size={15} /> Livre
-              </>
-            ) : (
-              <>
-                <Heart size={15} fill="#fb7185" />
-                <span className="mono">
-                  {profile.hearts}/{profile.maxHearts}
-                </span>
-              </>
-            )}
-          </button>
+          {/* Hearts indicator */}
+          <div className="hud-pill mode-lives" title="Suas vidas (corações)">
+            <Heart size={15} fill="#fb7185" />
+            <span className="mono">
+              {profile.hearts}/{profile.maxHearts}
+            </span>
+          </div>
 
           <button
             className="icon-btn"
@@ -479,13 +447,10 @@ export default function App() {
               (activeCourse ? (
                 <PathView
                   course={activeCourse}
-                  studyMode={profile.studyMode}
                   generatingUnit={generatingUnit}
                   regeneratingUnitId={regeneratingUnitId}
-                  onStartLesson={(les) => {
-                    sound.click(profile.soundEnabled);
-                    setActiveLesson(les);
-                  }}
+                  startingLessonId={startingLessonId}
+                  onStartLesson={handleStartLesson}
                   onGenerateNextUnit={handleGenerateNextUnit}
                   onRegenerateUnit={handleRegenerateUnit}
                   onDeleteCourse={handleDeleteCourse}
@@ -565,7 +530,7 @@ export default function App() {
             {tab === 'stats' && (
               <StatsView
                 weakPoints={appState.weakPoints || []}
-                onCreateReinforcement={handleCreateReinforcementFromReport}
+                onStateUpdate={(st) => setAppState(st)}
               />
             )}
           </section>
@@ -575,15 +540,17 @@ export default function App() {
             <div className="glass-card card-pad">
               <div className="section-label">
                 <span>Prof. Daigaku 3D</span>
-                <span style={{ fontSize: 10, opacity: 0.8 }}>clique p/ testar</span>
+                <span style={{ fontSize: 10, opacity: 0.8 }}>tutor</span>
               </div>
               <Professor3D
-                expression={generatingUnit || regeneratingUnitId ? 'thinking' : currentDemo.expr}
+                expression={generatingUnit || regeneratingUnitId || startingLessonId ? 'thinking' : currentDemo.expr}
                 speaking={mainSpeaking}
                 message={
-                  generatingUnit || regeneratingUnitId
-                    ? 'Estou aprofundando o conteúdo, montando tabelas e criando questões inéditas + dissertativas...'
-                    : currentDemo.msg
+                  startingLessonId
+                    ? 'Preparando sua aula... (se pulou para o Desafio, ele será 100% dissertativo!)'
+                    : generatingUnit || regeneratingUnitId
+                      ? 'Estou aprofundando o conteúdo, montando tabelas e criando questões inéditas + dissertativas...'
+                      : currentDemo.msg
                 }
                 height={225}
                 onSpeakClick={
@@ -591,10 +558,6 @@ export default function App() {
                     ? () => speech.speak(currentDemo.msg, 'main-prof')
                     : undefined
                 }
-                onClick={() => {
-                  sound.click(profile.soundEnabled);
-                  setProfIdx((i) => i + 1);
-                }}
               />
             </div>
 

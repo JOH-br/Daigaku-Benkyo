@@ -82,6 +82,10 @@ E acesse `http://localhost:3001`.
 
 ---
 
+## Builds Desktop & Mobile (`.exe` e `.apk`)
+
+O workflow [`.github/workflows/build-apps.yml`](./.github/workflows/build-apps.yml) roda os testes automatizados (`npm test`), compila o **instalador Windows `.exe`** via **Tauri 2** e o **app Android `.apk`** via **Capacitor** automaticamente a cada tag `v*` (ou disparo manual na aba *Actions*), publicando ambos na aba **Releases** do GitHub.
+
 ## Roadmap
 
-Consulte [CONTRATO.md](./CONTRATO.md) para ver todas as etapas acordadas até o instalador `.exe` para Windows.
+Consulte [CONTRATO.md](./CONTRATO.md) para ver todas as etapas acordadas.

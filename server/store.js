@@ -120,7 +120,7 @@ function yesterdayKey() {
   return todayKey(dt);
 }
 
-function defaultDb() {
+export function defaultDb() {
   return {
     profile: {
       xp: 0,
@@ -129,7 +129,6 @@ function defaultDb() {
       longestStreak: 0,
       lastStudyDate: null,
       dailyGoalMinutes: 30,
-      studyMode: 'free', // 'free' | 'lives'
       hearts: 5,
       maxHearts: 5,
       soundEnabled: true,
@@ -141,7 +140,7 @@ function defaultDb() {
     studyLog: {}, // YYYY-MM-DD -> stats
     courses: [],
     questionHistory: [], // capped at last 300 entries
-    weakPoints: [], // deepening report items generated from misses/dissertatives
+    weakPoints: [], // deepening report items generated automatically by Professor
   };
 }
 
@@ -314,6 +313,75 @@ export function buildMissions(db) {
       xpBonus: 60,
     },
   ];
+}
+
+export function computeUnitAccess(unit) {
+  const lessons = unit?.lessons || [];
+  const firstOpenDetourIdx = lessons.findIndex(
+    (l) => (l.isDetour || l.type === 'reinforcement') && !l.completed,
+  );
+  const firstPendingIdx = lessons.findIndex((l) => !l.completed);
+
+  return lessons.map((lesson, idx) => {
+    const isDetour = Boolean(lesson.isDetour || lesson.type === 'reinforcement');
+    const isBoss = lesson.type === 'boss';
+
+    // If there is ANY incomplete reinforcement detour, ALL steps (including Boss!)
+    // except the active reinforcement itself are strictly LOCKED!
+    if (firstOpenDetourIdx !== -1) {
+      const unlocked = lesson.completed || idx === firstOpenDetourIdx;
+      return {
+        lessonId: lesson.id,
+        unlocked,
+        blockedByDetour: !unlocked,
+        forcedFullDissertative: false,
+      };
+    }
+
+    // Completed lessons can always be reviewed
+    if (lesson.completed) {
+      return {
+        lessonId: lesson.id,
+        unlocked: true,
+        blockedByDetour: false,
+        forcedFullDissertative: false,
+      };
+    }
+
+    // Strictly ONE uncompleted step at a time...
+    if (idx === firstPendingIdx) {
+      return {
+        lessonId: lesson.id,
+        unlocked: true,
+        blockedByDetour: false,
+        forcedFullDissertative: false,
+      };
+    }
+
+    // ...EXCEPT the final Boss Challenge: allowed to skip ahead,
+    // BUT if ANY previous step is incomplete, the Boss becomes 100% DISSERTATIVE!
+    if (isBoss) {
+      const hasSkippedPrevious = lessons.slice(0, idx).some((prev) => !prev.completed);
+      return {
+        lessonId: lesson.id,
+        unlocked: true,
+        blockedByDetour: false,
+        forcedFullDissertative: hasSkippedPrevious,
+      };
+    }
+
+    return {
+      lessonId: lesson.id,
+      unlocked: false,
+      blockedByDetour: false,
+      forcedFullDissertative: false,
+    };
+  });
+}
+
+export function shouldTriggerAutoReinforcement({ scorePct, hadLowDissertative, isDetour }) {
+  if (isDetour) return false;
+  return scorePct < 65 || Boolean(hadLowDissertative);
 }
 
 export function serializeCourseSummary(course) {
