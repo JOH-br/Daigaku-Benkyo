@@ -114,9 +114,9 @@ export const UploadModal: React.FC<UploadModalProps> = ({ onClose, onCreated }) 
         {generating ? (
           <div style={{ textAlign: 'center', padding: '10px 0' }}>
             <Professor3D
-              expression="thinking"
-              height={220}
-              message="Estou lendo seu PDF e preparando lições caprichadas com questões fáceis, medianas e difíceis!"
+              expression="writing"
+              height={240}
+              message="Estou folheando seu PDF e anotando no caderno lições caprichadas com questões fáceis, medianas e difíceis!"
             />
             <div
               style={{

@@ -565,7 +565,7 @@ export default function App() {
                 <span style={{ fontSize: 10, opacity: 0.8 }}>tutor</span>
               </div>
               <Professor3D
-                expression={generatingUnit || regeneratingUnitId || startingLessonId ? 'thinking' : currentDemo.expr}
+                expression={generatingUnit || regeneratingUnitId || startingLessonId ? 'writing' : currentDemo.expr}
                 speaking={mainSpeaking}
                 message={
                   startingLessonId

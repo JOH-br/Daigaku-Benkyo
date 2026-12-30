@@ -3,6 +3,7 @@ export type Difficulty = 'basica' | 'mediana' | 'dificil';
 export type ProfessorExpression =
   | 'idle'
   | 'thinking'
+  | 'writing'
   | 'correct'
   | 'correct_hard'
   | 'wrong'

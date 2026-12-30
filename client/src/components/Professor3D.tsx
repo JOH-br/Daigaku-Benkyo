@@ -30,6 +30,12 @@ const EXPRESSION_META: Record<
     bg: 'rgba(139, 92, 246, 0.18)',
     defaultMsg: 'Hmm... estou estruturando as melhores lições direto do seu PDF.',
   },
+  writing: {
+    label: 'Preparando reforço...',
+    color: '#fcd34d',
+    bg: 'rgba(245, 158, 11, 0.24)',
+    defaultMsg: 'Folheando a apostila e escrevendo no caderno — aguarde um instante!',
+  },
   correct: {
     label: 'Muito bem!',
     color: '#6ee7b7',
@@ -137,6 +143,11 @@ const ProfessorRig: React.FC<{
   const oMouthRef = useRef<THREE.Mesh>(null);
   const rightArmRef = useRef<THREE.Group>(null);
   const leftArmRef = useRef<THREE.Group>(null);
+  const miniBookRef = useRef<THREE.Group>(null);
+  const studyDeskRef = useRef<THREE.Group>(null);
+  const flipPage1Ref = useRef<THREE.Group>(null);
+  const flipPage2Ref = useRef<THREE.Group>(null);
+  const pencilRef = useRef<THREE.Group>(null);
   const haloRef = useRef<THREE.Mesh>(null);
   const blinkState = useRef({ nextBlink: 2.5, blinkTimer: 0 });
 
@@ -146,6 +157,7 @@ const ProfessorRig: React.FC<{
         return new THREE.Color('#10b981');
       case 'correct_hard':
       case 'celebrating':
+      case 'writing':
         return new THREE.Color('#f59e0b');
       case 'wrong_silly':
         return new THREE.Color('#f97316');
@@ -190,6 +202,11 @@ const ProfessorRig: React.FC<{
         hx = -0.06;
         hy = 0.26;
         hz = -0.18;
+      } else if (expression === 'writing') {
+        // Look down, alternating between the open book (left) and notebook (right)
+        hx = 0.26 + Math.sin(t * 2.2) * 0.04;
+        hy = Math.sin(t * 1.4) * 0.28;
+        hz = Math.sin(t * 1.4) * -0.06;
       } else if (expression === 'correct') {
         hx = Math.sin(t * 8.5) * 0.11;
         hy = mouseRef.current.x * 0.15;
@@ -234,6 +251,10 @@ const ProfessorRig: React.FC<{
         gY = -0.055;
         gZ = 0.61;
         gRotX = 0.22;
+      } else if (expression === 'writing') {
+        gY = 0.032;
+        gZ = 0.575;
+        gRotX = 0.08;
       } else if (expression === 'correct_hard') {
         gY = 0.085;
       } else if (expression === 'thinking') {
@@ -258,6 +279,11 @@ const ProfessorRig: React.FC<{
         ry = 0.33;
         lrz = H - 0.2;
         rrz = H - 0.14;
+      } else if (expression === 'writing') {
+        ly = 0.24;
+        ry = 0.25;
+        lrz = H - 0.14;
+        rrz = H + 0.1;
       } else if (expression === 'correct') {
         ly = 0.3;
         ry = 0.3;
@@ -301,8 +327,8 @@ const ProfessorRig: React.FC<{
     if (leftPupilRef.current && rightPupilRef.current) {
       const px = THREE.MathUtils.clamp(mouseRef.current.x * 0.042, -0.042, 0.042);
       const py = THREE.MathUtils.clamp(mouseRef.current.y * 0.032, -0.032, 0.032);
-      const ox = expression === 'thinking' ? 0.032 : expression === 'wrong_silly' ? 0 : px;
-      const oy = expression === 'thinking' ? 0.03 : expression === 'wrong_silly' ? 0.024 : py;
+      const ox = expression === 'thinking' ? 0.032 : expression === 'wrong_silly' ? 0 : expression === 'writing' ? Math.sin(t * 1.4) * 0.025 : px;
+      const oy = expression === 'thinking' ? 0.03 : expression === 'wrong_silly' ? 0.024 : expression === 'writing' ? -0.038 : py;
       leftPupilRef.current.position.x = THREE.MathUtils.lerp(leftPupilRef.current.position.x, -0.2 + ox, k);
       rightPupilRef.current.position.x = THREE.MathUtils.lerp(rightPupilRef.current.position.x, 0.2 + ox, k);
       leftPupilRef.current.position.y = THREE.MathUtils.lerp(leftPupilRef.current.position.y, 0.07 + oy, k);
@@ -344,7 +370,7 @@ const ProfessorRig: React.FC<{
           expression === 'correct_hard' ||
           expression === 'celebrating' ||
           expression === 'wrong');
-      const showFlat = !speaking && (expression === 'wrong_silly' || expression === 'thinking');
+      const showFlat = !speaking && (expression === 'wrong_silly' || expression === 'thinking' || expression === 'writing');
 
       smileRef.current.visible = showSmile;
       flatMouthRef.current.visible = showFlat;
@@ -403,14 +429,22 @@ const ProfessorRig: React.FC<{
       }
     }
 
-    // Arms & gestures
+    // Arms & gestures (including book-holding + notebook-writing!)
     if (rightArmRef.current && leftArmRef.current) {
       let rRz = -0.22;
       let rRx = 0.12;
       let lRz = 0.25;
+      let lRx = 0;
       if (expression === 'thinking') {
         rRx = -0.95;
         rRz = -0.62;
+      } else if (expression === 'writing') {
+        // Left hand reaches forward steadying the open book
+        lRx = -0.78 + Math.sin(t * 2.4) * 0.05;
+        lRz = 0.36;
+        // Right hand sweeps back & forth writing in the notebook!
+        rRx = -0.82 + Math.sin(t * 11) * 0.07;
+        rRz = -0.34 + Math.cos(t * 8.5) * 0.16;
       } else if (expression === 'correct_hard' || expression === 'celebrating') {
         rRz = -2.15 + Math.sin(t * 9.5) * 0.25;
         rRx = -0.2;
@@ -430,6 +464,42 @@ const ProfessorRig: React.FC<{
       rightArmRef.current.rotation.z = THREE.MathUtils.lerp(rightArmRef.current.rotation.z, rRz, k);
       rightArmRef.current.rotation.x = THREE.MathUtils.lerp(rightArmRef.current.rotation.x, rRx, k);
       leftArmRef.current.rotation.z = THREE.MathUtils.lerp(leftArmRef.current.rotation.z, lRz, k);
+      leftArmRef.current.rotation.x = THREE.MathUtils.lerp(leftArmRef.current.rotation.x, lRx, k);
+    }
+
+    // Toggle held mini-book vs active study desk (open book with flipping pages + notebook + pencil)
+    const isWriting = expression === 'writing';
+    if (miniBookRef.current) {
+      miniBookRef.current.visible = !isWriting;
+    }
+    if (studyDeskRef.current) {
+      studyDeskRef.current.visible = isWriting || studyDeskRef.current.scale.x > 0.04;
+      const targetScale = isWriting ? 1 : 0.001;
+      const ns = THREE.MathUtils.lerp(studyDeskRef.current.scale.x, targetScale, Math.min(1, dt * 10));
+      studyDeskRef.current.scale.setScalar(ns);
+    }
+
+    // Smooth page-flipping animation on the open textbook
+    if (isWriting && flipPage1Ref.current && flipPage2Ref.current) {
+      const cycle1 = (t * 1.15) % 1;
+      const eased1 = cycle1 < 0.5 ? 2 * cycle1 * cycle1 : 1 - Math.pow(-2 * cycle1 + 2, 2) / 2;
+      flipPage1Ref.current.rotation.y = THREE.MathUtils.lerp(0.15, -Math.PI + 0.15, eased1);
+      flipPage1Ref.current.rotation.z = Math.sin(eased1 * Math.PI) * 0.16;
+
+      const cycle2 = (t * 1.15 + 0.5) % 1;
+      const eased2 = cycle2 < 0.5 ? 2 * cycle2 * cycle2 : 1 - Math.pow(-2 * cycle2 + 2, 2) / 2;
+      flipPage2Ref.current.rotation.y = THREE.MathUtils.lerp(0.15, -Math.PI + 0.15, eased2);
+      flipPage2Ref.current.rotation.z = Math.sin(eased2 * Math.PI) * 0.12;
+    }
+
+    // Animated pencil scribbling across the open notebook pages
+    if (isWriting && pencilRef.current) {
+      const lineProgress = (t * 2.1) % 1;
+      const row = Math.floor((t * 0.65) % 3);
+      pencilRef.current.position.x = 0.34 + (lineProgress - 0.5) * 0.28 + Math.sin(t * 28) * 0.012;
+      pencilRef.current.position.z = 0.05 + (row - 1) * 0.075 + Math.cos(t * 24) * 0.008;
+      pencilRef.current.position.y = 0.23 + Math.abs(Math.sin(t * 16)) * 0.018;
+      pencilRef.current.rotation.z = -0.38 + Math.sin(t * 18) * 0.06;
     }
 
     // Mood halo ring
@@ -519,8 +589,8 @@ const ProfessorRig: React.FC<{
             <sphereGeometry args={[0.11, 14, 14]} />
             <meshStandardMaterial color="#f1c29b" roughness={0.62} />
           </mesh>
-          {/* Mini textbook */}
-          <group position={[-0.06, -0.45, 0.28]} rotation={[0.35, 0.4, 0.1]}>
+          {/* Mini textbook (hidden when using active open book + notebook desk) */}
+          <group ref={miniBookRef} position={[-0.06, -0.45, 0.28]} rotation={[0.35, 0.4, 0.1]}>
             <mesh>
               <boxGeometry args={[0.26, 0.34, 0.07]} />
               <meshStandardMaterial color="#7f1d1d" roughness={0.55} />
@@ -528,6 +598,120 @@ const ProfessorRig: React.FC<{
             <mesh position={[0, 0, 0.036]}>
               <boxGeometry args={[0.16, 0.05, 0.01]} />
               <meshStandardMaterial color="#f59e0b" metalness={0.6} roughness={0.3} />
+            </mesh>
+          </group>
+        </group>
+
+        {/* Active Study Desk — Open Book (flipping pages!) + Notebook + Animated Pencil */}
+        <group ref={studyDeskRef} position={[0, -0.46, 0.72]} visible={false} scale={[0.001, 0.001, 0.001]}>
+          {/* Wooden desktop surface */}
+          <mesh position={[0, -0.02, 0]} castShadow>
+            <boxGeometry args={[1.55, 0.06, 0.68]} />
+            <meshStandardMaterial color="#451a03" roughness={0.68} metalness={0.08} />
+          </mesh>
+          {/* Brass front trim */}
+          <mesh position={[0, -0.02, 0.345]}>
+            <boxGeometry args={[1.55, 0.025, 0.012]} />
+            <meshStandardMaterial color="#f59e0b" metalness={0.82} roughness={0.22} />
+          </mesh>
+
+          {/* OPEN TEXTBOOK (left side) with flipping pages */}
+          <group position={[-0.36, 0.03, 0.02]} rotation={[0.14, 0.18, 0]}>
+            {/* Burgundy hard cover */}
+            <mesh position={[0, -0.01, 0]}>
+              <boxGeometry args={[0.64, 0.03, 0.44]} />
+              <meshStandardMaterial color="#7f1d1d" roughness={0.52} />
+            </mesh>
+            {/* Left page stack */}
+            <mesh position={[-0.15, 0.025, 0]}>
+              <boxGeometry args={[0.28, 0.04, 0.4]} />
+              <meshStandardMaterial color="#fef3c7" roughness={0.88} />
+            </mesh>
+            {/* Right page stack */}
+            <mesh position={[0.15, 0.025, 0]}>
+              <boxGeometry args={[0.28, 0.04, 0.4]} />
+              <meshStandardMaterial color="#fefce8" roughness={0.88} />
+            </mesh>
+            {/* Center spine */}
+            <mesh position={[0, 0.012, 0]}>
+              <cylinderGeometry args={[0.022, 0.022, 0.42, 10]} />
+              <meshStandardMaterial color="#450a0a" roughness={0.6} />
+            </mesh>
+            {/* Flipping Page 1 */}
+            <group ref={flipPage1Ref} position={[0, 0.052, 0]}>
+              <mesh position={[0.135, 0, 0]}>
+                <boxGeometry args={[0.27, 0.008, 0.38]} />
+                <meshStandardMaterial color="#fffbeb" roughness={0.78} />
+              </mesh>
+            </group>
+            {/* Flipping Page 2 */}
+            <group ref={flipPage2Ref} position={[0, 0.058, 0]}>
+              <mesh position={[0.135, 0, 0]}>
+                <boxGeometry args={[0.27, 0.008, 0.38]} />
+                <meshStandardMaterial color="#fef9c3" roughness={0.78} />
+              </mesh>
+            </group>
+          </group>
+
+          {/* OPEN NOTEBOOK (right side) with subtle blue lines */}
+          <group position={[0.36, 0.025, 0.04]} rotation={[0.12, -0.14, 0]}>
+            {/* Navy cover */}
+            <mesh position={[0, -0.008, 0]}>
+              <boxGeometry args={[0.5, 0.022, 0.38]} />
+              <meshStandardMaterial color="#1e3a8a" roughness={0.55} />
+            </mesh>
+            {/* Paper sheet */}
+            <mesh position={[0, 0.015, 0]}>
+              <boxGeometry args={[0.45, 0.022, 0.34]} />
+              <meshStandardMaterial color="#f8fafc" roughness={0.82} />
+            </mesh>
+            {/* Written ink lines */}
+            <mesh position={[-0.04, 0.028, -0.08]}>
+              <boxGeometry args={[0.3, 0.004, 0.016]} />
+              <meshStandardMaterial color="#334155" />
+            </mesh>
+            <mesh position={[-0.06, 0.028, -0.02]}>
+              <boxGeometry args={[0.26, 0.004, 0.016]} />
+              <meshStandardMaterial color="#334155" />
+            </mesh>
+            <mesh position={[-0.02, 0.028, 0.04]}>
+              <boxGeometry args={[0.32, 0.004, 0.016]} />
+              <meshStandardMaterial color="#f59e0b" />
+            </mesh>
+            <mesh position={[-0.08, 0.028, 0.1]}>
+              <boxGeometry args={[0.2, 0.004, 0.016]} />
+              <meshStandardMaterial color="#334155" />
+            </mesh>
+            {/* Spiral binding */}
+            {[-0.12, -0.06, 0, 0.06, 0.12].map((z, i) => (
+              <mesh key={i} position={[-0.23, 0.02, z]} rotation={[0, 0, Math.PI / 2]}>
+                <torusGeometry args={[0.022, 0.005, 6, 12]} />
+                <meshStandardMaterial color="#94a3b8" metalness={0.8} roughness={0.25} />
+              </mesh>
+            ))}
+          </group>
+
+          {/* Animated Gold/Yellow Pencil scribbling on the notebook */}
+          <group ref={pencilRef} position={[0.34, 0.23, 0.05]} rotation={[0.22, 0, -0.38]}>
+            {/* Shaft */}
+            <mesh>
+              <cylinderGeometry args={[0.022, 0.022, 0.36, 8]} />
+              <meshStandardMaterial color="#f59e0b" roughness={0.35} metalness={0.25} />
+            </mesh>
+            {/* Wood tip */}
+            <mesh position={[0, -0.21, 0]} rotation={[Math.PI, 0, 0]}>
+              <coneGeometry args={[0.022, 0.065, 8]} />
+              <meshStandardMaterial color="#fde68a" roughness={0.7} />
+            </mesh>
+            {/* Graphite point */}
+            <mesh position={[0, -0.245, 0]} rotation={[Math.PI, 0, 0]}>
+              <coneGeometry args={[0.009, 0.024, 6]} />
+              <meshStandardMaterial color="#1e293b" roughness={0.4} />
+            </mesh>
+            {/* Pink eraser */}
+            <mesh position={[0, 0.195, 0]}>
+              <cylinderGeometry args={[0.023, 0.023, 0.04, 8]} />
+              <meshStandardMaterial color="#fb7185" roughness={0.75} />
             </mesh>
           </group>
         </group>
@@ -721,8 +905,14 @@ const ProfessorRig: React.FC<{
       {(expression === 'correct_hard' || expression === 'celebrating') && (
         <Sparkles count={28} scale={3.2} size={3} speed={0.8} color="#fcd34d" />
       )}
-      {expression === 'thinking' && (
-        <Sparkles count={12} scale={2.4} size={2} speed={0.5} color="#c4b5fd" />
+      {(expression === 'thinking' || expression === 'writing') && (
+        <Sparkles
+          count={expression === 'writing' ? 18 : 12}
+          scale={2.6}
+          size={expression === 'writing' ? 2.4 : 2}
+          speed={expression === 'writing' ? 0.75 : 0.5}
+          color={expression === 'writing' ? '#fcd34d' : '#c4b5fd'}
+        />
       )}
     </group>
   );
@@ -777,15 +967,17 @@ export const Professor3D: React.FC<ProfessorProps> = ({
     >
       {expression === 'wrong_silly'
         ? '🤨'
-        : expression === 'correct_hard' || expression === 'celebrating'
-          ? '🤩'
-          : expression === 'timeout'
-            ? '😱'
-            : expression === 'wrong'
-              ? '🧐'
-              : expression === 'correct'
-                ? '😊'
-                : '👨‍🏫'}
+        : expression === 'writing'
+          ? '✍️'
+          : expression === 'correct_hard' || expression === 'celebrating'
+            ? '🤩'
+            : expression === 'timeout'
+              ? '😱'
+              : expression === 'wrong'
+                ? '🧐'
+                : expression === 'correct'
+                  ? '😊'
+                  : '👨‍🏫'}
     </div>
   );
 

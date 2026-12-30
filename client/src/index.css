@@ -1335,3 +1335,47 @@ select {
   background: rgba(16, 185, 129, 0.07);
   opacity: 0.82;
 }
+
+/* ---------- Professor Writing / Reinforcement Loading State ---------- */
+.writing-status-row {
+  margin-top: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 800;
+  font-size: 14px;
+  color: var(--gold-light);
+}
+
+[data-theme='light'] .writing-status-row {
+  color: #b45309;
+}
+
+.indeterminate-track {
+  margin-top: 12px;
+  height: 7px;
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+  position: relative;
+}
+
+.indeterminate-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 42%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #6366f1, #f59e0b, #fcd34d);
+  animation: indeterminateSlide 1.5s ease-in-out infinite;
+}
+
+@keyframes indeterminateSlide {
+  0% {
+    left: -45%;
+  }
+  100% {
+    left: 105%;
+  }
+}

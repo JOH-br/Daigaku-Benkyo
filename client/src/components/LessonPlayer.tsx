@@ -127,8 +127,10 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const [essayText, setEssayText] = useState('');
   const [feedback, setFeedback] = useState<AnswerResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [finishing, setFinishing] = useState(false);
   const [refreshingQuestions, setRefreshingQuestions] = useState(false);
   const [hadLowDissertative, setHadLowDissertative] = useState(false);
+  const isBusy = submitting || finishing || refreshingQuestions;
 
   const [expression, setExpression] = useState<ProfessorExpression>('idle');
   const [profMessage, setProfMessage] = useState<string>(
@@ -224,7 +226,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (phase !== 'quiz' || !currentQuestion) return;
+      if (phase !== 'quiz' || !currentQuestion || isBusy) return;
       if (isDissertative) {
         if (!feedback && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && essayText.trim().length > 0) {
           handleSubmit(null, false);
@@ -299,10 +301,11 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   }
 
   async function handleRefreshQuestions() {
+    if (isBusy) return;
     speech.stop();
     setRefreshingQuestions(true);
-    setExpression('thinking');
-    setProfMessage('Preparando questões 100% inéditas e mais desafiadoras (incluindo dissertativa)...');
+    setExpression('writing');
+    setProfMessage('Folheando o material e escrevendo questões 100% inéditas no caderno...');
     try {
       const resp = await api.refreshLessonQuestions(courseId, lesson.id, true);
       onCourseUpdate(resp.course);
@@ -327,6 +330,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   }
 
   async function handleNext() {
+    if (isBusy) return;
     speech.stop();
     sound.click(soundOn);
     if (phase === 'teach') {
@@ -351,7 +355,11 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         setStepIndex(teachings.length + questionIndex + 1);
       } else {
         setSubmitting(true);
-        setProfMessage('Avaliando seu desempenho final na lição...');
+        setFinishing(true);
+        setExpression('writing');
+        setProfMessage(
+          'Folheando a apostila e anotando no caderno sua avaliação final e eventuais aulas de reforço...',
+        );
         try {
           const done = await api.completeLesson(courseId, lesson.id, {
             correctCount,
@@ -387,9 +395,11 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           onCourseUpdate(done.course);
           onStateUpdate(done.state, done.newlyUnlockedBadges);
         } catch (err) {
+          setExpression('wrong');
           setProfMessage((err as Error).message);
         } finally {
           setSubmitting(false);
+          setFinishing(false);
         }
       }
     }
@@ -425,11 +435,13 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       <div className="glass-card lesson-header">
         <button
           className="icon-btn"
+          disabled={isBusy}
           onClick={() => {
+            if (isBusy) return;
             speech.stop();
             onExit();
           }}
-          title="Voltar para a trilha"
+          title={isBusy ? 'Aguarde o Professor concluir...' : 'Voltar para a trilha'}
         >
           <X size={18} />
         </button>
@@ -457,7 +469,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
 
         <button
           className="btn btn-ghost btn-sm"
-          disabled={refreshingQuestions || submitting}
+          disabled={isBusy}
           onClick={handleRefreshQuestions}
           title="Gerar questões novas (embaralhadas + dissertativa) com a IA"
         >
@@ -975,21 +987,40 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     {outOfHearts ? (
                       <button
                         className="btn btn-primary"
+                        disabled={isBusy}
                         onClick={async () => {
+                          if (isBusy) return;
                           const r = await api.refillHearts();
                           onStateUpdate(r.state);
                           handleNext();
                         }}
                       >
-                        <RotateCcw size={15} /> Recarregar 5 vidas
+                        {finishing ? (
+                          <>
+                            <Loader2 size={15} className="spin" /> Preparando avaliação...
+                          </>
+                        ) : (
+                          <>
+                            <RotateCcw size={15} /> Recarregar 5 vidas
+                          </>
+                        )}
                       </button>
                     ) : (
                       <button
                         className={`btn ${feedback.correct ? 'btn-emerald' : 'btn-primary'}`}
+                        disabled={isBusy}
                         onClick={handleNext}
                       >
-                        {questionIndex + 1 < questions.length ? 'Próxima questão' : 'Concluir lição'}{' '}
-                        <ArrowRight size={16} />
+                        {finishing ? (
+                          <>
+                            <Loader2 size={16} className="spin" /> Professor avaliando e preparando reforço...
+                          </>
+                        ) : (
+                          <>
+                            {questionIndex + 1 < questions.length ? 'Próxima questão' : 'Concluir lição'}{' '}
+                            <ArrowRight size={16} />
+                          </>
+                        )}
                       </button>
                     )}
                   </div>
@@ -1091,13 +1122,22 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
               <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
                 <button
                   className="btn btn-indigo"
-                  disabled={refreshingQuestions}
+                  disabled={isBusy}
                   onClick={handleRefreshQuestions}
                 >
-                  <RefreshCw size={15} /> Refazer com questões inéditas
+                  {refreshingQuestions ? (
+                    <>
+                      <Loader2 size={15} className="spin" /> Preparando questões...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw size={15} /> Refazer com questões inéditas
+                    </>
+                  )}
                 </button>
                 <button
                   className="btn btn-primary"
+                  disabled={isBusy}
                   onClick={() => {
                     speech.stop();
                     onExit();
@@ -1114,8 +1154,8 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         <div className="glass-card card-pad" style={{ position: 'sticky', top: 84 }}>
           <div className="section-label">
             <span>Professor 3D</span>
-            <span style={{ color: isSpeaking ? '#10b981' : isAudioLoading ? '#f59e0b' : 'var(--gold-light)' }}>
-              {isAudioLoading ? 'Preparando voz...' : isSpeaking ? 'Falando 🔊' : 'Voz Neural'}
+            <span style={{ color: finishing || refreshingQuestions ? '#fcd34d' : isSpeaking ? '#10b981' : isAudioLoading ? '#f59e0b' : 'var(--gold-light)' }}>
+              {finishing ? 'Escrevendo reforço...' : refreshingQuestions ? 'Folheando apostila...' : isAudioLoading ? 'Preparando voz...' : isSpeaking ? 'Falando 🔊' : 'Voz Neural'}
             </span>
           </div>
           <Professor3D
@@ -1124,7 +1164,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
             height={275}
             speaking={isSpeaking}
             onSpeakClick={
-              speech.isSupported()
+              !isBusy && speech.isSupported()
                 ? () => speech.speak(profMessage, 'prof-bubble')
                 : undefined
             }
@@ -1147,6 +1187,51 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Blocking Modal Overlay while Professor flips book & writes notebook (reinforcement / fresh questions) */}
+      <AnimatePresence>
+        {(finishing || refreshingQuestions) && (
+          <motion.div
+            className="modal-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            style={{ zIndex: 75 }}
+          >
+            <motion.div
+              className="glass-card modal-card"
+              style={{ maxWidth: 480, textAlign: 'center', padding: 28 }}
+              initial={{ scale: 0.92, y: 12 }}
+              animate={{ scale: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+            >
+              <Professor3D
+                expression="writing"
+                height={260}
+                message={
+                  finishing
+                    ? 'Aguarde um momento! Estou folheando sua apostila e anotando no caderno sua avaliação final e eventuais aulas de reforço...'
+                    : 'Folheando o material e escrevendo no caderno um novo conjunto de questões inéditas...'
+                }
+              />
+              <div className="writing-status-row">
+                <Loader2 size={18} className="spin" color="#fcd34d" />
+                <span>
+                  {finishing
+                    ? 'Gerando avaliação e reforço obrigatório...'
+                    : 'Escrevendo questões inéditas...'}
+                </span>
+              </div>
+              <div className="indeterminate-track">
+                <div className="indeterminate-bar" />
+              </div>
+              <small style={{ display: 'block', marginTop: 10, color: 'var(--text-muted)' }}>
+                Os botões estão travados temporariamente — não feche esta tela.
+              </small>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };
