@@ -1,6 +1,6 @@
 [package]
 name = "daigaku-no-benkyo"
-version = "1.1.0"
+version = "1.1.1"
 description = "Daigaku no Benkyo (Estudo da Faculdade)"
 edition = "2021"
 
