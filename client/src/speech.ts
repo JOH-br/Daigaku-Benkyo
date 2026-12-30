@@ -1,3 +1,6 @@
+import { isStandaloneMode } from './api';
+import { synthesizeLocalSpeech } from './localEngine';
+
 type Listener = (speaking: boolean, activeId: string | null, loading: boolean) => void;
 
 let currentId: string | null = null;
@@ -95,13 +98,18 @@ export const speech = {
     try {
       let audioUrl = memoryCache.get(cleaned);
       if (!audioUrl) {
-        const resp = await fetch('/api/tts', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text: cleaned }),
-        });
-        if (!resp.ok) throw new Error('TTS neural indisponível');
-        const blob = await resp.blob();
+        let blob: Blob;
+        if (isStandaloneMode()) {
+          blob = await synthesizeLocalSpeech(cleaned);
+        } else {
+          const resp = await fetch('/api/tts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: cleaned }),
+          });
+          if (!resp.ok) throw new Error('TTS neural indisponível');
+          blob = await resp.blob();
+        }
         audioUrl = URL.createObjectURL(blob);
         memoryCache.set(cleaned, audioUrl);
       }

@@ -82,7 +82,9 @@ E acesse `http://localhost:3001`.
 
 ---
 
-## Builds Desktop & Mobile (`.exe` e `.apk`)
+## Builds Desktop & Mobile (`.exe` e `.apk` — 100% Standalone)
+
+No app instalado (**Windows `.exe`** ou **Android `.apk`**), **não é preciso abrir terminal nem rodar servidor local**: ao abrir pela primeira vez, o próprio app pede a **chave gratuita da API Gemini do usuário** (salva somente no aparelho), lê os PDFs localmente via `pdfjs-dist` (ou Gemini Files Vision para PDFs escaneados), gera trilhas, corrige dissertações e sintetiza a voz neural diretamente pela API oficial do Google Gemini.
 
 O workflow [`.github/workflows/build-apps.yml`](./.github/workflows/build-apps.yml) roda os testes automatizados (`npm test`), compila o **instalador Windows `.exe`** via **Tauri 2** e o **app Android `.apk`** via **Capacitor** automaticamente a cada tag `v*` (ou disparo manual na aba *Actions*), publicando ambos na aba **Releases** do GitHub.
 

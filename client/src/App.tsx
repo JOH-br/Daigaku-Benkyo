@@ -8,6 +8,7 @@ import {
   FilePlus2,
   Flame,
   Heart,
+  KeyRound,
   Loader2,
   Map as MapIcon,
   Moon,
@@ -19,7 +20,8 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { api } from './api';
+import { api, detectRuntimeMode, isStandaloneMode } from './api';
+import { getSavedGeminiKey, saveGeminiKey } from './localEngine';
 import { sound } from './sound';
 import { speech } from './speech';
 import { AmbientScene3D } from './components/AmbientScene3D';
@@ -29,6 +31,7 @@ import { LessonPlayer } from './components/LessonPlayer';
 import { UploadModal } from './components/UploadModal';
 import { BadgesPanel } from './components/BadgesPanel';
 import { StatsView } from './components/StatsView';
+import { ApiKeyModal } from './components/ApiKeyModal';
 import type {
   AppState,
   Badge,
@@ -63,6 +66,9 @@ export default function App() {
   const [localPdfs, setLocalPdfs] = useState<LocalPdfInfo[]>([]);
   const [tab, setTab] = useState<Tab>('path');
   const [showUpload, setShowUpload] = useState(false);
+  const [showApiKeyModal, setShowApiKeyModal] = useState(false);
+  const [standalone, setStandalone] = useState(false);
+  const [savedKey, setSavedKey] = useState(() => getSavedGeminiKey());
   const [generatingUnit, setGeneratingUnit] = useState(false);
   const [regeneratingUnitId, setRegeneratingUnitId] = useState<string | null>(null);
   const [startingLessonId, setStartingLessonId] = useState<string | null>(null);
@@ -89,10 +95,16 @@ export default function App() {
     window.setTimeout(() => setBadgeToast(null), 5500);
   };
 
-  // Load initial state
+  // Load initial state (auto-detects standalone .exe/.apk vs local dev backend!)
   useEffect(() => {
     (async () => {
       try {
+        const mode = await detectRuntimeMode();
+        const isLocal = mode === 'standalone';
+        setStandalone(isLocal);
+        if (isLocal && !getSavedGeminiKey()) {
+          setShowApiKeyModal(true);
+        }
         const [st, local] = await Promise.all([api.getState(), api.getLocalPdfs()]);
         setAppState(st);
         setDisplaySeconds(st.today.seconds || 0);
@@ -321,6 +333,16 @@ export default function App() {
               {profile.hearts}/{profile.maxHearts}
             </span>
           </div>
+
+          {standalone && (
+            <button
+              className="icon-btn"
+              onClick={() => setShowApiKeyModal(true)}
+              title="Configurar sua chave da API Gemini"
+            >
+              <KeyRound size={16} color={savedKey ? '#10b981' : '#f59e0b'} />
+            </button>
+          )}
 
           <button
             className="icon-btn"
@@ -642,6 +664,22 @@ export default function App() {
             setAppState(st);
             setTab('path');
             enqueueBadges(newBadges);
+          }}
+        />
+      )}
+
+      {/* User Gemini API Key Onboarding / Settings (zero-terminal standalone .exe/.apk!) */}
+      {showApiKeyModal && (
+        <ApiKeyModal
+          initialKey={savedKey}
+          canClose={Boolean(savedKey) || !isStandaloneMode()}
+          onClose={() => setShowApiKeyModal(false)}
+          onSave={async (key) => {
+            saveGeminiKey(key);
+            setSavedKey(key);
+            setShowApiKeyModal(false);
+            const st = await api.getState();
+            setAppState(st);
           }}
         />
       )}

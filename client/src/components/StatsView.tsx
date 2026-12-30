@@ -226,14 +226,13 @@ export const StatsView: React.FC<StatsViewProps> = ({ weakPoints, onStateUpdate 
       <div className="glass-card card-pad">
         <div className="section-label">Backup do Progresso</div>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          <a
-            href="/api/backup/export"
-            download="daigaku-benkyo-backup.json"
+          <button
+            type="button"
             className="btn btn-ghost btn-sm"
-            style={{ textDecoration: 'none' }}
+            onClick={() => api.exportBackupDownload()}
           >
             <Download size={14} /> Exportar backup (.json)
-          </a>
+          </button>
           <label className="btn btn-ghost btn-sm" style={{ cursor: 'pointer' }}>
             <Upload size={14} /> Restaurar backup
             <input
