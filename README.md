@@ -35,7 +35,7 @@
 | Interface | **React 19 + TypeScript + Vite + HTML5/CSS3** |
 | 3D & Animações | **Three.js (`@react-three/fiber` + `@react-three/drei`) + Framer Motion** |
 | Backend | **Node.js + Express 5 + Multer + `pdfjs-dist`** |
-| IA Generativa | **Google Gemini API** (`gemini-2.5-flash` + fallback + **Files API Vision** para PDFs escaneados) |
+| IA Generativa | **Google Gemini API** (`gemini-3-flash-preview` + fallback + **Files API Vision** para PDFs escaneados) |
 | Dados (MVP) | JSON local atômico em `server/data/db.json` (preparado para SQLite) |
 | Próxima Etapa | Empacotamento **`.exe` para Windows** (Tauri 2) |
 
@@ -57,7 +57,7 @@ Copie `server/.env.example` para `server/.env` e adicione sua chave:
 ```env
 PORT=3001
 GEMINI_API_KEY=sua_chave_aqui
-GEMINI_MODELS=gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3-flash-preview
+GEMINI_MODELS=gemini-3-flash-preview,gemini-3.1-flash-lite,gemini-3.1-flash-lite-preview,gemini-2.5-flash
 ```
 
 > ⚠️ **Segurança:** o arquivo `server/.env` e os PDFs locais (`*.pdf`) estão protegidos no `.gitignore` e nunca vão para o repositório.
