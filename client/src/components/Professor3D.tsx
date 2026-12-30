@@ -9,6 +9,8 @@ interface ProfessorProps {
   message?: string;
   height?: number;
   compact?: boolean;
+  speaking?: boolean;
+  onSpeakClick?: () => void;
   onClick?: () => void;
 }
 
@@ -116,10 +118,11 @@ const ConfettiBurst: React.FC<{ active: boolean }> = ({ active }) => {
   );
 };
 
-const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.MutableRefObject<{ x: number; y: number }> }> = ({
-  expression,
-  mouseRef,
-}) => {
+const ProfessorRig: React.FC<{
+  expression: ProfessorExpression;
+  speaking: boolean;
+  mouseRef: React.MutableRefObject<{ x: number; y: number }>;
+}> = ({ expression, speaking, mouseRef }) => {
   const rootRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Group>(null);
   const glassesRef = useRef<THREE.Group>(null);
@@ -211,6 +214,11 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
         hz = Math.sin(t * 14) * 0.04;
       }
 
+      if (speaking) {
+        hx += Math.sin(t * 6.5) * 0.045;
+        hz += Math.sin(t * 3.1) * 0.04;
+      }
+
       headRef.current.rotation.x = THREE.MathUtils.lerp(headRef.current.rotation.x, hx, k);
       headRef.current.rotation.y = THREE.MathUtils.lerp(headRef.current.rotation.y, hy, k);
       headRef.current.rotation.z = THREE.MathUtils.lerp(headRef.current.rotation.z, hz, k);
@@ -237,44 +245,50 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
       glassesRef.current.rotation.x = THREE.MathUtils.lerp(glassesRef.current.rotation.x, gRotX, k);
     }
 
-    // Eyebrows (independent!)
+    // Eyebrows — laid HORIZONTALLY (base = Math.PI / 2)!
     if (leftBrowRef.current && rightBrowRef.current) {
-      let ly = 0.27;
-      let ry = 0.27;
-      let lrz = 0.05;
-      let rrz = -0.05;
+      const H = Math.PI / 2;
+      let ly = 0.26;
+      let ry = 0.26;
+      let lrz = H + 0.04;
+      let rrz = H - 0.04;
 
       if (expression === 'thinking') {
-        ly = 0.25;
-        ry = 0.34;
-        lrz = -0.22;
-        rrz = -0.15;
+        ly = 0.24;
+        ry = 0.33;
+        lrz = H - 0.2;
+        rrz = H - 0.14;
       } else if (expression === 'correct') {
-        ly = 0.31;
-        ry = 0.31;
-        lrz = 0.1;
-        rrz = -0.1;
+        ly = 0.3;
+        ry = 0.3;
+        lrz = H + 0.12;
+        rrz = H - 0.12;
       } else if (expression === 'correct_hard' || expression === 'celebrating') {
+        ly = 0.35;
+        ry = 0.35;
+        lrz = H + 0.2;
+        rrz = H - 0.2;
+      } else if (expression === 'wrong') {
+        ly = 0.28;
+        ry = 0.28;
+        lrz = H + 0.28;
+        rrz = H - 0.28;
+      } else if (expression === 'wrong_silly') {
+        // Classic skeptical professor: left flat & low, right arched WAY high!
+        ly = 0.21;
+        ry = 0.39;
+        lrz = H - 0.18;
+        rrz = H - 0.22;
+      } else if (expression === 'timeout') {
         ly = 0.37;
         ry = 0.37;
-        lrz = 0.18;
-        rrz = -0.18;
-      } else if (expression === 'wrong') {
-        ly = 0.29;
-        ry = 0.29;
-        lrz = 0.32;
-        rrz = -0.32;
-      } else if (expression === 'wrong_silly') {
-        // Iconic skeptical professor eyebrow raise!
-        ly = 0.21;
-        ry = 0.42;
-        lrz = -0.24;
-        rrz = -0.28;
-      } else if (expression === 'timeout') {
-        ly = 0.4;
-        ry = 0.4;
-        lrz = 0.24;
-        rrz = -0.24;
+        lrz = H + 0.22;
+        rrz = H - 0.22;
+      }
+
+      if (speaking) {
+        ly += Math.sin(t * 7.2) * 0.015;
+        ry += Math.sin(t * 7.2 + 0.3) * 0.015;
       }
 
       leftBrowRef.current.position.y = THREE.MathUtils.lerp(leftBrowRef.current.position.y, ly, k);
@@ -320,23 +334,23 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
       );
     }
 
-    // Mouth morphing
+    // Mouth morphing (with lip-sync pulse when speaking!)
     if (smileRef.current && flatMouthRef.current && oMouthRef.current) {
+      const showO = expression === 'timeout' || speaking;
       const showSmile =
-        expression === 'idle' ||
-        expression === 'correct' ||
-        expression === 'correct_hard' ||
-        expression === 'celebrating' ||
-        expression === 'wrong';
-      const showFlat = expression === 'wrong_silly' || expression === 'thinking';
-      const showO = expression === 'timeout';
+        !speaking &&
+        (expression === 'idle' ||
+          expression === 'correct' ||
+          expression === 'correct_hard' ||
+          expression === 'celebrating' ||
+          expression === 'wrong');
+      const showFlat = !speaking && (expression === 'wrong_silly' || expression === 'thinking');
 
       smileRef.current.visible = showSmile;
       flatMouthRef.current.visible = showFlat;
       oMouthRef.current.visible = showO;
 
       if (showSmile) {
-        const flip = expression === 'wrong' ? Math.PI : Math.PI;
         const rz = expression === 'wrong' ? 0 : Math.PI;
         const sx =
           expression === 'correct_hard' || expression === 'celebrating'
@@ -358,13 +372,12 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
         );
         smileRef.current.scale.x = THREE.MathUtils.lerp(smileRef.current.scale.x, sx, k);
         smileRef.current.scale.y = THREE.MathUtils.lerp(smileRef.current.scale.y, sy, k);
-        void flip;
       }
 
       if (showFlat) {
         flatMouthRef.current.rotation.z = THREE.MathUtils.lerp(
           flatMouthRef.current.rotation.z,
-          expression === 'wrong_silly' ? -0.28 : 0.08,
+          expression === 'wrong_silly' ? Math.PI / 2 - 0.28 : Math.PI / 2 + 0.08,
           k,
         );
         flatMouthRef.current.position.x = THREE.MathUtils.lerp(
@@ -380,8 +393,13 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
       }
 
       if (showO) {
-        const pulse = 1 + Math.sin(t * 10) * 0.09;
-        oMouthRef.current.scale.set(pulse, pulse * 1.15, 1);
+        if (speaking) {
+          const talkOpen = 0.55 + Math.abs(Math.sin(t * 14.5)) * 0.75;
+          oMouthRef.current.scale.set(1.1, talkOpen, 1);
+        } else {
+          const pulse = 1 + Math.sin(t * 10) * 0.09;
+          oMouthRef.current.scale.set(pulse, pulse * 1.15, 1);
+        }
       }
     }
 
@@ -618,13 +636,13 @@ const ProfessorRig: React.FC<{ expression: ProfessorExpression; mouseRef: React.
             <meshStandardMaterial color="#eab58d" roughness={0.62} />
           </mesh>
 
-          {/* Articulated bushy eyebrows */}
-          <mesh ref={leftBrowRef} position={[-0.21, 0.27, 0.49]} rotation={[0, 0, 0.05]}>
-            <capsuleGeometry args={[0.036, 0.15, 6, 12]} />
+          {/* Articulated bushy eyebrows — rotated horizontally (Math.PI / 2)! */}
+          <mesh ref={leftBrowRef} position={[-0.21, 0.26, 0.49]} rotation={[0, 0, Math.PI / 2]}>
+            <capsuleGeometry args={[0.034, 0.16, 6, 12]} />
             <meshStandardMaterial color="#94a3b8" roughness={0.85} />
           </mesh>
-          <mesh ref={rightBrowRef} position={[0.21, 0.27, 0.49]} rotation={[0, 0, -0.05]}>
-            <capsuleGeometry args={[0.036, 0.15, 6, 12]} />
+          <mesh ref={rightBrowRef} position={[0.21, 0.26, 0.49]} rotation={[0, 0, Math.PI / 2]}>
+            <capsuleGeometry args={[0.034, 0.16, 6, 12]} />
             <meshStandardMaterial color="#94a3b8" roughness={0.85} />
           </mesh>
 
@@ -732,6 +750,8 @@ export const Professor3D: React.FC<ProfessorProps> = ({
   message,
   height = 240,
   compact = false,
+  speaking = false,
+  onSpeakClick,
   onClick,
 }) => {
   const mouseRef = useRef({ x: 0, y: 0 });
@@ -783,7 +803,7 @@ export const Professor3D: React.FC<ProfessorProps> = ({
             <directionalLight position={[-3.2, 1.5, 2]} intensity={0.65} color="#bae6fd" />
             <pointLight position={[0, 1.6, -2]} intensity={1.2} color="#f59e0b" />
             <Float speed={1.6} rotationIntensity={0.05} floatIntensity={0.14}>
-              <ProfessorRig expression={expression} mouseRef={mouseRef} />
+              <ProfessorRig expression={expression} speaking={speaking} mouseRef={mouseRef} />
             </Float>
           </Canvas>
         </WebGLBoundary>
@@ -791,12 +811,27 @@ export const Professor3D: React.FC<ProfessorProps> = ({
 
       {!compact && (
         <div className="prof-bubble">
-          <span
-            className="prof-tag"
-            style={{ color: meta.color, background: meta.bg }}
-          >
-            {meta.label}
-          </span>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 4 }}>
+            <span
+              className="prof-tag"
+              style={{ color: meta.color, background: meta.bg, marginBottom: 0 }}
+            >
+              {speaking ? 'Falando...' : meta.label}
+            </span>
+            {onSpeakClick && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ padding: '3px 8px', fontSize: 11 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSpeakClick();
+                }}
+              >
+                {speaking ? '⏹ Parar' : '🔊 Ouvir'}
+              </button>
+            )}
+          </div>
           <div>{message || meta.defaultMsg}</div>
         </div>
       )}

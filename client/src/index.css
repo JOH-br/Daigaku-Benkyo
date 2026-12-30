@@ -996,3 +996,117 @@ select {
   background: linear-gradient(180deg, #fcd34d, #f59e0b 60%, #6366f1);
   transition: height 0.55s cubic-bezier(0.22, 1, 0.36, 1);
 }
+
+/* ---------- Rich Teaching Tables & Examples ---------- */
+.teaching-table-wrap {
+  margin-top: 18px;
+  border-radius: 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.45);
+}
+
+[data-theme='light'] .teaching-table-wrap {
+  background: rgba(255, 255, 255, 0.9);
+}
+
+.teaching-table-caption {
+  padding: 9px 14px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--gold-light);
+  border-bottom: 1px solid var(--border);
+  letter-spacing: 0.03em;
+}
+
+[data-theme='light'] .teaching-table-caption {
+  color: #b45309;
+}
+
+.teaching-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.teaching-table th {
+  text-align: left;
+  padding: 10px 14px;
+  background: rgba(99, 102, 241, 0.16);
+  color: var(--text);
+  font-weight: 700;
+  border-bottom: 1px solid var(--border);
+}
+
+.teaching-table td {
+  padding: 10px 14px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.1);
+  line-height: 1.45;
+  vertical-align: top;
+}
+
+.teaching-table tr:last-child td {
+  border-bottom: none;
+}
+
+.teaching-table tr:nth-child(even) td {
+  background: rgba(148, 163, 184, 0.04);
+}
+
+.example-box {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+/* ---------- Dissertative Question Input ---------- */
+.essay-textarea {
+  width: 100%;
+  min-height: 135px;
+  margin-top: 16px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 2px solid var(--border);
+  background: rgba(15, 23, 42, 0.5);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.6;
+  resize: vertical;
+  outline: none;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+[data-theme='light'] .essay-textarea {
+  background: rgba(255, 255, 255, 0.94);
+}
+
+.essay-textarea:focus {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.16);
+}
+
+.diff-dissertativa {
+  background: rgba(167, 139, 250, 0.18);
+  color: #c4b5fd;
+  border: 1px solid rgba(167, 139, 250, 0.42);
+}
+
+.rubric-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid var(--border);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+[data-theme='light'] .rubric-box {
+  background: rgba(255, 255, 255, 0.85);
+}

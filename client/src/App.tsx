@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { api } from './api';
 import { sound } from './sound';
+import { speech } from './speech';
 import { AmbientScene3D } from './components/AmbientScene3D';
 import { Professor3D } from './components/Professor3D';
 import { PathView } from './components/PathView';
@@ -77,8 +78,12 @@ export default function App() {
   const [tab, setTab] = useState<Tab>('path');
   const [showUpload, setShowUpload] = useState(false);
   const [generatingUnit, setGeneratingUnit] = useState(false);
+  const [regeneratingUnitId, setRegeneratingUnitId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [badgeToast, setBadgeToast] = useState<Badge | null>(null);
+  const [mainSpeaking, setMainSpeaking] = useState(false);
+
+  useEffect(() => speech.subscribe((active) => setMainSpeaking(active)), []);
 
   // Live daily study stopwatch
   const [timerRunning, setTimerRunning] = useState(true);
@@ -192,6 +197,22 @@ export default function App() {
       setError((err as Error).message);
     } finally {
       setGeneratingUnit(false);
+    }
+  }
+
+  async function handleRegenerateUnit(unitId: string) {
+    if (!activeCourse) return;
+    setRegeneratingUnitId(unitId);
+    setError(null);
+    try {
+      const resp = await api.regenerateUnit(activeCourse.id, unitId);
+      setActiveCourse(resp.course);
+      setAppState(resp.state);
+      sound.celebrate(appState?.profile.soundEnabled ?? true);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setRegeneratingUnitId(null);
     }
   }
 
@@ -357,6 +378,7 @@ export default function App() {
               if (newBadges?.length) enqueueBadges(newBadges);
             }}
             onCourseUpdate={(c) => setActiveCourse(c)}
+            onLessonUpdate={(updatedLesson) => setActiveLesson(updatedLesson)}
           />
         </main>
       ) : (
@@ -436,11 +458,13 @@ export default function App() {
                   course={activeCourse}
                   studyMode={profile.studyMode}
                   generatingUnit={generatingUnit}
+                  regeneratingUnitId={regeneratingUnitId}
                   onStartLesson={(les) => {
                     sound.click(profile.soundEnabled);
                     setActiveLesson(les);
                   }}
                   onGenerateNextUnit={handleGenerateNextUnit}
+                  onRegenerateUnit={handleRegenerateUnit}
                   onDeleteCourse={handleDeleteCourse}
                 />
               ) : (
@@ -526,13 +550,19 @@ export default function App() {
                 <span style={{ fontSize: 10, opacity: 0.8 }}>clique p/ testar</span>
               </div>
               <Professor3D
-                expression={generatingUnit ? 'thinking' : currentDemo.expr}
+                expression={generatingUnit || regeneratingUnitId ? 'thinking' : currentDemo.expr}
+                speaking={mainSpeaking}
                 message={
-                  generatingUnit
-                    ? 'Estou montando a próxima unidade com base no seu PDF...'
+                  generatingUnit || regeneratingUnitId
+                    ? 'Estou aprofundando o conteúdo, montando tabelas e criando questões inéditas + dissertativas...'
                     : currentDemo.msg
                 }
                 height={225}
+                onSpeakClick={
+                  speech.isSupported()
+                    ? () => speech.speak(currentDemo.msg, 'main-prof')
+                    : undefined
+                }
                 onClick={() => {
                   sound.click(profile.soundEnabled);
                   setProfIdx((i) => i + 1);

@@ -10,19 +10,32 @@ export type ProfessorExpression =
   | 'timeout'
   | 'celebrating';
 
+export type QuestionType = 'multipla' | 'dissertativa';
+
+export interface TeachingTable {
+  caption?: string;
+  headers: string[];
+  rows: string[][];
+}
+
 export interface TeachingCard {
   title: string;
   content: string;
+  example?: string;
+  table?: TeachingTable | null;
   keyTakeaway: string;
 }
 
 export interface Question {
   id: string;
+  questionType?: QuestionType;
   difficulty: Difficulty;
   timerSeconds: number;
   prompt: string;
   options: string[];
   correctIndex: number;
+  expectedPoints?: string[];
+  modelAnswer?: string;
   explanation: string;
   pageRef: string;
   professorQuipCorrect: string;
@@ -167,7 +180,15 @@ export interface InspectedPdf {
   hasSelectableText: boolean;
 }
 
+export interface DissertativeGrade {
+  score: number;
+  coveredPoints: string[];
+  missingPoints: string[];
+  modelAnswer: string;
+}
+
 export interface AnswerResponse {
+  questionType?: QuestionType;
   correct: boolean;
   correctIndex: number;
   explanation: string;
@@ -178,6 +199,7 @@ export interface AnswerResponse {
   isFast: boolean;
   xpEarned: number;
   newCombo: number;
+  dissertative?: DissertativeGrade | null;
   newlyUnlockedBadges: Badge[];
   state: AppState;
 }

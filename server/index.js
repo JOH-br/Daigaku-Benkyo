@@ -24,8 +24,10 @@ import {
 } from './store.js';
 import { extractPagesRange, findMeaningfulChunk, inspectPdf } from './pdfService.js';
 import {
+  generateFreshQuestionsForLesson,
   generateUnitFromPdfFile,
   generateUnitFromText,
+  gradeDissertativeAnswer,
   isGeminiConfigured,
   uploadPdfToGeminiFiles,
 } from './geminiService.js';
@@ -397,128 +399,251 @@ app.delete('/api/courses/:id', (req, res) => {
   res.json({ state: buildStatePayload(db) });
 });
 
+// Upgrade / regenerate an existing unit with deep teachings, real tables, unbiased MCQs & dissertatives
+app.post('/api/courses/:id/units/:unitId/regenerate', async (req, res) => {
+  try {
+    const db = loadDb();
+    const course = db.courses.find((c) => c.id === req.params.id);
+    if (!course) return res.status(404).json({ error: 'Curso não encontrado.' });
+    const uIdx = course.units.findIndex((u) => u.id === req.params.unitId);
+    if (uIdx === -1) return res.status(404).json({ error: 'Unidade não encontrada.' });
+    const oldUnit = course.units[uIdx];
+
+    const { unit, modelUsed, geminiFile } = await generateUnitSmart({
+      filePath: course.filePath,
+      courseTitle: course.title,
+      unitNumber: oldUnit.number,
+      startPage: oldUnit.pageStart,
+      endPage: oldUnit.pageEnd,
+      focusHint: req.body?.focusHint || oldUnit.title,
+      existingGeminiFile: course.geminiFile,
+    });
+
+    // Keep unit id stable for UI convenience
+    unit.id = oldUnit.id;
+    course.units[uIdx] = unit;
+    if (geminiFile) course.geminiFile = geminiFile;
+    course.modelUsed = modelUsed;
+    saveDb();
+
+    res.json({ course, unit, state: buildStatePayload(db) });
+  } catch (err) {
+    console.error('[regenerate-unit]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Generate fresh non-repeated questions (including dissertatives) for a lesson
+app.post('/api/lessons/:courseId/:lessonId/refresh-questions', async (req, res) => {
+  try {
+    const db = loadDb();
+    const found = findLesson(db, req.params.courseId, req.params.lessonId);
+    if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
+
+    const includeDissertative = req.body?.includeDissertative !== false;
+    let fileUri = found.course.geminiFile?.uri || null;
+    let mimeType = found.course.geminiFile?.mimeType || 'application/pdf';
+
+    if (found.course.isScanned && !fileUri && found.course.filePath && fs.existsSync(found.course.filePath)) {
+      const gf = await uploadPdfToGeminiFiles(found.course.filePath, found.course.title);
+      found.course.geminiFile = gf;
+      fileUri = gf.uri;
+      mimeType = gf.mimeType;
+    }
+
+    const { questions, modelUsed } = await generateFreshQuestionsForLesson({
+      courseTitle: found.course.title,
+      lesson: found.lesson,
+      includeDissertative,
+      fileUri,
+      mimeType,
+    });
+
+    found.lesson.questions = questions;
+    saveDb();
+
+    res.json({ lesson: found.lesson, course: found.course, modelUsed });
+  } catch (err) {
+    console.error('[refresh-questions]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // ---------- LESSONS, ANSWERS & GAMIFICATION ----------
 
-app.post('/api/lessons/:courseId/:lessonId/answer', (req, res) => {
-  const db = loadDb();
-  const found = findLesson(db, req.params.courseId, req.params.lessonId);
-  if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
+app.post('/api/lessons/:courseId/:lessonId/answer', async (req, res) => {
+  try {
+    const db = loadDb();
+    const found = findLesson(db, req.params.courseId, req.params.lessonId);
+    if (!found) return res.status(404).json({ error: 'Lição não encontrada.' });
 
-  const { questionId, selectedIndex, timedOut = false, timeSpent = 0, currentCombo = 0 } = req.body || {};
-  const question = found.lesson.questions.find((q) => q.id === questionId);
-  if (!question) return res.status(404).json({ error: 'Questão não encontrada.' });
+    const {
+      questionId,
+      selectedIndex,
+      textAnswer,
+      timedOut = false,
+      timeSpent = 0,
+      currentCombo = 0,
+    } = req.body || {};
+    const question = found.lesson.questions.find((q) => q.id === questionId);
+    if (!question) return res.status(404).json({ error: 'Questão não encontrada.' });
 
-  const isCorrect = !timedOut && Number(selectedIndex) === question.correctIndex;
-  const isHard = question.difficulty === 'dificil';
-  const isSilly = !timedOut && !isCorrect && question.difficulty === 'basica';
-  const isFast = isCorrect && timeSpent > 0 && timeSpent <= question.timerSeconds * 0.35;
+    const isDissertative = question.questionType === 'dissertativa';
+    let isCorrect = false;
+    let isSilly = false;
+    const isHard = question.difficulty === 'dificil' || isDissertative;
+    let dissertativeResult = null;
 
-  const today = getTodayLog(db);
-  today.questionsAnswered += 1;
-  registerStudyActivity(db);
+    if (isDissertative && !timedOut) {
+      dissertativeResult = await gradeDissertativeAnswer({
+        question,
+        studentAnswer: textAnswer,
+        courseTitle: found.course.title,
+      });
+      isCorrect = dissertativeResult.correct;
+      isSilly = dissertativeResult.isSilly;
+    } else if (!timedOut) {
+      isCorrect = Number(selectedIndex) === question.correctIndex;
+      isSilly = !isCorrect && question.difficulty === 'basica';
+    }
 
-  let xpEarned = 0;
-  let newCombo = currentCombo;
-  let expression = 'idle';
-  let professorMessage = '';
-  const newlyUnlockedBadges = [];
+    const isFast = isCorrect && !isDissertative && timeSpent > 0 && timeSpent <= question.timerSeconds * 0.35;
 
-  if (isCorrect) {
-    today.correct += 1;
-    newCombo += 1;
-    if (newCombo > (db.profile.bestCombo || 0)) db.profile.bestCombo = newCombo;
+    const today = getTodayLog(db);
+    today.questionsAnswered += 1;
+    registerStudyActivity(db);
 
-    const baseXp = question.difficulty === 'dificil' ? 35 : question.difficulty === 'mediana' ? 20 : 12;
-    const speedBonus = isFast ? 8 : 0;
-    const comboBonus = newCombo >= 3 ? Math.min(15, newCombo * 2) : 0;
-    xpEarned = baseXp + speedBonus + comboBonus;
+    let xpEarned = 0;
+    let newCombo = currentCombo;
+    let expression = 'idle';
+    let professorMessage = '';
+    const newlyUnlockedBadges = [];
 
-    db.profile.xp += xpEarned;
-    today.xp += xpEarned;
+    if (isCorrect) {
+      today.correct += 1;
+      newCombo += 1;
+      if (newCombo > (db.profile.bestCombo || 0)) db.profile.bestCombo = newCombo;
 
-    if (isHard) {
-      today.hardCorrects += 1;
-      expression = 'correct_hard';
-      professorMessage = question.professorQuipHard;
-      const b = unlockBadge(db, 'hard_master');
-      if (b) newlyUnlockedBadges.push(b);
-    } else if (newCombo >= 4) {
-      expression = 'correct_hard';
-      professorMessage = `${question.professorQuipCorrect} Sequência de ${newCombo} seguidas!`;
+      const baseXp = isDissertative
+        ? Math.round(30 + (dissertativeResult?.score || 7) * 4)
+        : question.difficulty === 'dificil'
+          ? 35
+          : question.difficulty === 'mediana'
+            ? 20
+            : 12;
+      const speedBonus = isFast ? 8 : 0;
+      const comboBonus = newCombo >= 3 ? Math.min(15, newCombo * 2) : 0;
+      xpEarned = baseXp + speedBonus + comboBonus;
+
+      db.profile.xp += xpEarned;
+      today.xp += xpEarned;
+
+      if (isDissertative) {
+        today.hardCorrects += 1;
+        expression = (dissertativeResult?.score || 0) >= 8.5 ? 'correct_hard' : 'correct';
+        professorMessage = dissertativeResult.professorMessage;
+        const b = unlockBadge(db, 'hard_master');
+        if (b) newlyUnlockedBadges.push(b);
+      } else if (isHard) {
+        today.hardCorrects += 1;
+        expression = 'correct_hard';
+        professorMessage = question.professorQuipHard;
+        const b = unlockBadge(db, 'hard_master');
+        if (b) newlyUnlockedBadges.push(b);
+      } else if (newCombo >= 4) {
+        expression = 'correct_hard';
+        professorMessage = `${question.professorQuipCorrect} Sequência de ${newCombo} seguidas!`;
+      } else {
+        expression = 'correct';
+        professorMessage = question.professorQuipCorrect;
+      }
+
+      if (isFast) {
+        const b = unlockBadge(db, 'speed_scholar');
+        if (b) newlyUnlockedBadges.push(b);
+      }
+    } else if (timedOut) {
+      today.wrong += 1;
+      today.timeouts += 1;
+      newCombo = 0;
+      expression = 'timeout';
+      professorMessage = 'Acabou o tempo! Na prova o relógio não espera — vamos revisar esse conceito.';
+      if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+        db.profile.hearts -= 1;
+      }
     } else {
-      expression = 'correct';
-      professorMessage = question.professorQuipCorrect;
+      today.wrong += 1;
+      newCombo = 0;
+      if (isSilly) {
+        today.sillyErrors += 1;
+        expression = 'wrong_silly';
+        professorMessage = dissertativeResult?.professorMessage || question.professorQuipSilly;
+      } else {
+        expression = 'wrong';
+        professorMessage = dissertativeResult?.professorMessage || question.professorQuipWrong;
+      }
+      if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
+        db.profile.hearts -= 1;
+      }
     }
 
-    if (isFast) {
-      const b = unlockBadge(db, 'speed_scholar');
-      if (b) newlyUnlockedBadges.push(b);
+    db.questionHistory.unshift({
+      id: crypto.randomBytes(4).toString('hex'),
+      courseId: found.course.id,
+      courseTitle: found.course.title,
+      lessonId: found.lesson.id,
+      lessonTitle: found.lesson.title,
+      questionType: question.questionType || 'multipla',
+      difficulty: question.difficulty,
+      timerSeconds: question.timerSeconds,
+      timeSpent: Math.round(Number(timeSpent) || 0),
+      correct: isCorrect,
+      score: dissertativeResult?.score ?? (isCorrect ? 10 : 0),
+      isSilly,
+      isHard,
+      timedOut: Boolean(timedOut),
+      prompt: question.prompt,
+      correctAnswer: isDissertative
+        ? question.modelAnswer || question.explanation
+        : question.options[question.correctIndex],
+      explanation: dissertativeResult?.feedback || question.explanation,
+      pageRef: question.pageRef,
+      timestamp: new Date().toISOString(),
+    });
+    if (db.questionHistory.length > 300) {
+      db.questionHistory.length = 300;
     }
-  } else if (timedOut) {
-    today.wrong += 1;
-    today.timeouts += 1;
-    newCombo = 0;
-    expression = 'timeout';
-    professorMessage = 'Acabou o tempo! Na prova o relógio não espera — vamos revisar esse conceito.';
-    if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
-      db.profile.hearts -= 1;
-    }
-  } else {
-    today.wrong += 1;
-    newCombo = 0;
-    if (isSilly) {
-      today.sillyErrors += 1;
-      expression = 'wrong_silly';
-      professorMessage = question.professorQuipSilly;
-    } else {
-      expression = 'wrong';
-      professorMessage = question.professorQuipWrong;
-    }
-    if (db.profile.studyMode === 'lives' && db.profile.hearts > 0) {
-      db.profile.hearts -= 1;
-    }
+
+    newlyUnlockedBadges.push(...checkGlobalBadges(db));
+    saveDb();
+
+    res.json({
+      questionType: question.questionType || 'multipla',
+      correct: isCorrect,
+      correctIndex: question.correctIndex,
+      explanation: dissertativeResult?.feedback || question.explanation,
+      expression,
+      professorMessage,
+      isSilly,
+      isHard,
+      isFast,
+      xpEarned,
+      newCombo,
+      dissertative: dissertativeResult
+        ? {
+            score: dissertativeResult.score,
+            coveredPoints: dissertativeResult.coveredPoints,
+            missingPoints: dissertativeResult.missingPoints,
+            modelAnswer: question.modelAnswer || question.explanation,
+          }
+        : null,
+      newlyUnlockedBadges,
+      state: buildStatePayload(db),
+    });
+  } catch (err) {
+    console.error('[answer]', err);
+    res.status(500).json({ error: err.message });
   }
-
-  db.questionHistory.unshift({
-    id: crypto.randomBytes(4).toString('hex'),
-    courseId: found.course.id,
-    courseTitle: found.course.title,
-    lessonId: found.lesson.id,
-    lessonTitle: found.lesson.title,
-    difficulty: question.difficulty,
-    timerSeconds: question.timerSeconds,
-    timeSpent: Math.round(Number(timeSpent) || 0),
-    correct: isCorrect,
-    isSilly,
-    isHard,
-    timedOut: Boolean(timedOut),
-    prompt: question.prompt,
-    correctAnswer: question.options[question.correctIndex],
-    explanation: question.explanation,
-    pageRef: question.pageRef,
-    timestamp: new Date().toISOString(),
-  });
-  if (db.questionHistory.length > 300) {
-    db.questionHistory.length = 300;
-  }
-
-  newlyUnlockedBadges.push(...checkGlobalBadges(db));
-  saveDb();
-
-  res.json({
-    correct: isCorrect,
-    correctIndex: question.correctIndex,
-    explanation: question.explanation,
-    expression,
-    professorMessage,
-    isSilly,
-    isHard,
-    isFast,
-    xpEarned,
-    newCombo,
-    newlyUnlockedBadges,
-    state: buildStatePayload(db),
-  });
 });
 
 app.post('/api/lessons/:courseId/:lessonId/complete', (req, res) => {

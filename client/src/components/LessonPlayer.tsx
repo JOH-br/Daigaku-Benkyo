@@ -1,21 +1,28 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
   Clock,
+  FlaskConical,
   Flame,
   Heart,
   Lightbulb,
+  Loader2,
+  PenLine,
+  RefreshCw,
   RotateCcw,
   Star,
   Timer,
+  Volume2,
+  VolumeX,
   X,
   XCircle,
 } from 'lucide-react';
 import { api } from '../api';
 import { sound } from '../sound';
+import { speech } from '../speech';
 import { Professor3D } from './Professor3D';
 import type {
   AnswerResponse,
@@ -25,6 +32,7 @@ import type {
   Difficulty,
   Lesson,
   ProfessorExpression,
+  Question,
 } from '../types';
 
 interface LessonPlayerProps {
@@ -34,6 +42,13 @@ interface LessonPlayerProps {
   onExit: () => void;
   onStateUpdate: (state: AppState, newBadges?: Badge[]) => void;
   onCourseUpdate: (course: Course) => void;
+  onLessonUpdate: (lesson: Lesson) => void;
+}
+
+interface ShuffledQuestion extends Question {
+  // Maps displayed index -> original backend option index
+  optionMap: number[];
+  displayOptions: string[];
 }
 
 const DIFF_META: Record<Difficulty, { label: string; timeLabel: string; className: string }> = {
@@ -49,6 +64,37 @@ function formatClock(sec: number) {
   return m > 0 ? `${m}:${String(r).padStart(2, '0')}` : `${r}s`;
 }
 
+function buildShuffledQuestions(raw: Question[]): ShuffledQuestion[] {
+  // 1. Shuffle question order (keep dissertative near the end for better pedagogical flow)
+  const mcqs = raw.filter((q) => q.questionType !== 'dissertativa');
+  const essays = raw.filter((q) => q.questionType === 'dissertativa');
+
+  const fisherYates = <T,>(arr: T[]): T[] => {
+    const copy = [...arr];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [copy[i], copy[j]] = [copy[j], copy[i]];
+    }
+    return copy;
+  };
+
+  const ordered = [...fisherYates(mcqs), ...fisherYates(essays)];
+
+  // 2. Shuffle options INSIDE each MCQ, keeping index mapping back to backend
+  return ordered.map((q) => {
+    if (q.questionType === 'dissertativa' || !q.options?.length) {
+      return { ...q, optionMap: [], displayOptions: [] };
+    }
+    const indices = q.options.map((_, idx) => idx);
+    const shuffledIdx = fisherYates(indices);
+    return {
+      ...q,
+      optionMap: shuffledIdx,
+      displayOptions: shuffledIdx.map((orig) => q.options[orig]),
+    };
+  });
+}
+
 export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   courseId,
   lesson,
@@ -56,9 +102,15 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   onExit,
   onStateUpdate,
   onCourseUpdate,
+  onLessonUpdate,
 }) => {
   const teachings = lesson.teachings || [];
-  const questions = lesson.questions || [];
+  const [shuffleSeed, setShuffleSeed] = useState(0);
+  const questions = useMemo(
+    () => buildShuffledQuestions(lesson.questions || []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lesson.id, lesson.questions, shuffleSeed],
+  );
   const totalSteps = teachings.length + questions.length;
 
   const [stepIndex, setStepIndex] = useState(0);
@@ -67,14 +119,20 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   );
   const [questionIndex, setQuestionIndex] = useState(0);
 
-  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [selectedDisplayIdx, setSelectedDisplayIdx] = useState<number | null>(null);
+  const [essayText, setEssayText] = useState('');
   const [feedback, setFeedback] = useState<AnswerResponse | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [refreshingQuestions, setRefreshingQuestions] = useState(false);
 
   const [expression, setExpression] = useState<ProfessorExpression>('idle');
   const [profMessage, setProfMessage] = useState<string>(
-    'Leia o resumo com calma antes do cronômetro disparar! Vamos nessa.',
+    'Leia ou clique em "Ouvir" para eu explicar a lição e as dicas antes do cronômetro!',
   );
+
+  // Track TTS speaking state for Professor 3D lip-sync
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [speakingId, setSpeakingId] = useState<string | null>(null);
 
   const [combo, setCombo] = useState(0);
   const [correctCount, setCorrectCount] = useState(0);
@@ -87,6 +145,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   } | null>(null);
 
   const currentQuestion = phase === 'quiz' ? questions[questionIndex] : null;
+  const isDissertative = currentQuestion?.questionType === 'dissertativa';
   const maxTime = currentQuestion?.timerSeconds ?? 30;
   const [timeLeft, setTimeLeft] = useState(maxTime);
   const startedAtRef = useRef<number>(Date.now());
@@ -94,27 +153,46 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
 
   const soundOn = appState.profile.soundEnabled;
 
-  // Reset question timer on each new question
   useEffect(() => {
+    const unsub = speech.subscribe((active, id) => {
+      setIsSpeaking(active);
+      setSpeakingId(id);
+    });
+    return () => {
+      unsub();
+      speech.stop();
+    };
+  }, []);
+
+  // Reset question timer & input on each new question
+  useEffect(() => {
+    speech.stop();
     if (phase !== 'quiz' || !currentQuestion) return;
     setTimeLeft(currentQuestion.timerSeconds);
     startedAtRef.current = Date.now();
     handledTimeoutRef.current = false;
-    setSelectedIdx(null);
+    setSelectedDisplayIdx(null);
+    setEssayText('');
     setFeedback(null);
-    setExpression(currentQuestion.difficulty === 'dificil' ? 'thinking' : 'idle');
+    setExpression(
+      currentQuestion.questionType === 'dissertativa' || currentQuestion.difficulty === 'dificil'
+        ? 'thinking'
+        : 'idle',
+    );
     setProfMessage(
-      currentQuestion.difficulty === 'dificil'
-        ? 'Atenção: essa é nível difícil! Você tem 1m30. Mostra serviço!'
-        : currentQuestion.difficulty === 'mediana'
-          ? 'Questão mediana — 60 segundos. Leia cada alternativa!'
-          : 'Questão básica — 30 segundos. Cuidado com erro bobo, hein!',
+      currentQuestion.questionType === 'dissertativa'
+        ? `Questão dissertativa! Você tem ${formatClock(currentQuestion.timerSeconds)}. Escreva com termos técnicos do PDF!`
+        : currentQuestion.difficulty === 'dificil'
+          ? 'Atenção: nível difícil! Você tem 1m30. Analise cada alternativa com rigor.'
+          : currentQuestion.difficulty === 'mediana'
+            ? 'Questão mediana — 60 segundos. Leia com atenção às nuances!'
+            : 'Questão básica — 30 segundos. Cuidado com erro bobo, hein!',
     );
   }, [phase, questionIndex, currentQuestion]);
 
-  // Countdown tick
+  // Countdown tick (pauses while submitting dissertative grading!)
   useEffect(() => {
-    if (phase !== 'quiz' || feedback || !currentQuestion) return;
+    if (phase !== 'quiz' || feedback || submitting || !currentQuestion) return;
     const interval = window.setInterval(() => {
       setTimeLeft((prev) => {
         const next = Math.max(0, prev - 0.1);
@@ -130,15 +208,21 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     }, 100);
     return () => window.clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, feedback, currentQuestion?.id, soundOn]);
+  }, [phase, feedback, submitting, currentQuestion?.id, soundOn]);
 
-  // Keyboard shortcuts (1-4 to pick option, Enter to continue)
+  // Keyboard shortcuts
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (phase !== 'quiz' || !currentQuestion) return;
+      if (isDissertative) {
+        if (!feedback && (e.ctrlKey || e.metaKey) && e.key === 'Enter' && essayText.trim().length > 0) {
+          handleSubmit(null, false);
+        }
+        return;
+      }
       if (!feedback && ['1', '2', '3', '4'].includes(e.key)) {
         const idx = Number(e.key) - 1;
-        if (idx < currentQuestion.options.length) {
+        if (idx < currentQuestion.displayOptions.length) {
           handleSubmit(idx, false);
         }
       } else if (feedback && e.key === 'Enter') {
@@ -149,19 +233,31 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  async function handleSubmit(optionIndex: number | null, timedOut: boolean) {
+  async function handleSubmit(displayOptionIndex: number | null, timedOut: boolean) {
     if (!currentQuestion || submitting || feedback) return;
+    speech.stop();
     setSubmitting(true);
-    setSelectedIdx(optionIndex);
+    setSelectedDisplayIdx(displayOptionIndex);
+    if (isDissertative && !timedOut) {
+      setExpression('thinking');
+      setProfMessage('Estou lendo e corrigindo sua dissertação com rigor...');
+    }
+
     const timeSpent = Math.min(
       currentQuestion.timerSeconds,
       Math.max(0.5, (Date.now() - startedAtRef.current) / 1000),
     );
 
+    const origOptionIndex =
+      displayOptionIndex !== null && currentQuestion.optionMap.length > 0
+        ? currentQuestion.optionMap[displayOptionIndex]
+        : null;
+
     try {
       const resp = await api.submitAnswer(courseId, lesson.id, {
         questionId: currentQuestion.id,
-        selectedIndex: optionIndex,
+        selectedIndex: origOptionIndex,
+        textAnswer: isDissertative ? essayText : undefined,
         timedOut,
         timeSpent,
         currentCombo: combo,
@@ -182,12 +278,42 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       else sound.wrong(soundOn);
     } catch (err) {
       setProfMessage((err as Error).message);
+      setExpression('wrong');
     } finally {
       setSubmitting(false);
     }
   }
 
+  async function handleRefreshQuestions() {
+    speech.stop();
+    setRefreshingQuestions(true);
+    setExpression('thinking');
+    setProfMessage('Preparando questões 100% inéditas e mais desafiadoras (incluindo dissertativa)...');
+    try {
+      const resp = await api.refreshLessonQuestions(courseId, lesson.id, true);
+      onCourseUpdate(resp.course);
+      onLessonUpdate(resp.lesson);
+      setShuffleSeed((s) => s + 1);
+      setPhase('quiz');
+      setStepIndex(teachings.length);
+      setQuestionIndex(0);
+      setCorrectCount(0);
+      setCombo(0);
+      setEarnedXpTotal(0);
+      setSummaryData(null);
+      setFeedback(null);
+      setProfMessage('Pronto! Questões inéditas embarcadas — sem repetição e sem vício de letra!');
+      setExpression('idle');
+    } catch (err) {
+      setProfMessage((err as Error).message);
+      setExpression('wrong');
+    } finally {
+      setRefreshingQuestions(false);
+    }
+  }
+
   async function handleNext() {
+    speech.stop();
     sound.click(soundOn);
     if (phase === 'teach') {
       if (stepIndex + 1 < teachings.length) {
@@ -201,7 +327,6 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
     }
 
     if (phase === 'quiz') {
-      // Check out of hearts in 'lives' mode
       if (appState.profile.studyMode === 'lives' && appState.profile.hearts <= 0) {
         setProfMessage('Suas vidas acabaram! Recarregue ou ative o modo Estudo Livre para continuar.');
         return;
@@ -211,7 +336,6 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
         setQuestionIndex(questionIndex + 1);
         setStepIndex(teachings.length + questionIndex + 1);
       } else {
-        // Complete lesson!
         try {
           const done = await api.completeLesson(courseId, lesson.id, {
             correctCount,
@@ -231,7 +355,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
               ? 'Gabaritou 100%! Você honrou o Daigaku no Benkyō!'
               : done.allUnitDone
                 ? 'Unidade INTEIRA concluída! Você é fera demais!'
-                : 'Lição finalizada com sucesso! Bora pra próxima?',
+                : 'Lição finalizada com sucesso! Quer refazer com questões inéditas ou avançar?',
           );
           sound.celebrate(soundOn);
           onCourseUpdate(done.course);
@@ -254,13 +378,35 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
   const ringRadius = 24;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const outOfHearts =
-    appState.profile.studyMode === 'lives' && appState.profile.hearts <= 0 && feedback && !feedback.correct;
+    appState.profile.studyMode === 'lives' &&
+    appState.profile.hearts <= 0 &&
+    feedback &&
+    !feedback.correct;
+
+  const currentCard = phase === 'teach' ? teachings[stepIndex] : null;
+  const fullCardSpeech = currentCard
+    ? `${currentCard.title}. ${currentCard.content}. ${
+        currentCard.example ? `Exemplo prático: ${currentCard.example}.` : ''
+      } ${currentCard.keyTakeaway ? `Dica de ouro: ${currentCard.keyTakeaway}.` : ''}`
+    : '';
+
+  const displayCorrectIdx =
+    feedback && currentQuestion?.optionMap?.length
+      ? currentQuestion.optionMap.indexOf(feedback.correctIndex)
+      : -1;
 
   return (
     <div className="lesson-shell">
       {/* Header Progress */}
       <div className="glass-card lesson-header">
-        <button className="icon-btn" onClick={onExit} title="Voltar para a trilha">
+        <button
+          className="icon-btn"
+          onClick={() => {
+            speech.stop();
+            onExit();
+          }}
+          title="Voltar para a trilha"
+        >
           <X size={18} />
         </button>
 
@@ -285,6 +431,20 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
           </div>
         </div>
 
+        <button
+          className="btn btn-ghost btn-sm"
+          disabled={refreshingQuestions || submitting}
+          onClick={handleRefreshQuestions}
+          title="Gerar questões novas (embaralhadas + dissertativa) com a IA"
+        >
+          {refreshingQuestions ? (
+            <Loader2 size={14} className="spin" />
+          ) : (
+            <RefreshCw size={14} />
+          )}
+          Questões inéditas
+        </button>
+
         {combo >= 2 && (
           <div className="hud-pill" style={{ borderColor: 'rgba(249,115,22,0.5)', color: '#fdba74' }}>
             <Flame size={15} /> {combo}x
@@ -298,7 +458,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
               <span className="mono">{appState.profile.hearts}</span>
             </>
           ) : (
-            <span style={{ color: 'var(--sky)', fontSize: 12 }}>Estudo Livre ∞</span>
+            <span style={{ color: 'var(--sky)', fontSize: 12 }}>Livre ∞</span>
           )}
         </div>
       </div>
@@ -306,7 +466,7 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
       {/* Main Content + 3D Professor */}
       <div className="lesson-grid">
         <AnimatePresence mode="wait">
-          {phase === 'teach' && teachings[stepIndex] && (
+          {phase === 'teach' && currentCard && (
             <motion.div
               key={`teach-${stepIndex}`}
               initial={{ opacity: 0, y: 16 }}
@@ -317,21 +477,48 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
             >
               <div
                 style={{
-                  display: 'inline-flex',
+                  display: 'flex',
                   alignItems: 'center',
-                  gap: 6,
-                  padding: '5px 12px',
-                  borderRadius: 999,
-                  background: 'rgba(99, 102, 241, 0.18)',
-                  color: '#a5b4fc',
-                  fontSize: 11,
-                  fontWeight: 800,
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.08em',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
                   marginBottom: 14,
                 }}
               >
-                <BookOpen size={13} /> Ensinamento {stepIndex + 1}/{teachings.length}
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '5px 12px',
+                    borderRadius: 999,
+                    background: 'rgba(99, 102, 241, 0.18)',
+                    color: '#a5b4fc',
+                    fontSize: 11,
+                    fontWeight: 800,
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.08em',
+                  }}
+                >
+                  <BookOpen size={13} /> Ensinamento {stepIndex + 1}/{teachings.length}
+                </div>
+
+                {speech.isSupported() && (
+                  <button
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => speech.speak(fullCardSpeech, `teach-${stepIndex}`)}
+                  >
+                    {speakingId === `teach-${stepIndex}` ? (
+                      <>
+                        <VolumeX size={14} color="#fb7185" /> Parar leitura
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 size={14} color="#fbbf24" /> Professor lê a lição
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
 
               <h2
@@ -342,24 +529,78 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                   lineHeight: 1.2,
                 }}
               >
-                {teachings[stepIndex].title}
+                {currentCard.title}
               </h2>
 
               <p
                 style={{
-                  fontSize: 16,
-                  lineHeight: 1.72,
+                  fontSize: 15.5,
+                  lineHeight: 1.75,
                   color: 'var(--text)',
                   whiteSpace: 'pre-line',
                 }}
               >
-                {teachings[stepIndex].content}
+                {currentCard.content}
               </p>
 
-              {teachings[stepIndex].keyTakeaway && (
+              {/* Real rendered HTML Table when provided */}
+              {currentCard.table &&
+                currentCard.table.headers?.length > 0 &&
+                currentCard.table.rows?.length > 0 && (
+                  <div className="teaching-table-wrap">
+                    {currentCard.table.caption && (
+                      <div className="teaching-table-caption">📊 {currentCard.table.caption}</div>
+                    )}
+                    <table className="teaching-table">
+                      <thead>
+                        <tr>
+                          {currentCard.table.headers.map((h, i) => (
+                            <th key={i}>{h}</th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {currentCard.table.rows.map((row, rIdx) => (
+                          <tr key={rIdx}>
+                            {currentCard.table!.headers.map((_, cIdx) => (
+                              <td key={cIdx}>{row[cIdx] ?? ''}</td>
+                            ))}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+              {/* Concrete Practical Example */}
+              {currentCard.example && (
+                <div className="example-box">
+                  <FlaskConical size={20} color="#38bdf8" style={{ flexShrink: 0, marginTop: 2 }} />
+                  <div style={{ flex: 1 }}>
+                    <div
+                      style={{
+                        fontSize: 11,
+                        fontWeight: 800,
+                        letterSpacing: '0.07em',
+                        textTransform: 'uppercase',
+                        color: '#38bdf8',
+                        marginBottom: 4,
+                      }}
+                    >
+                      Exemplo prático
+                    </div>
+                    <div style={{ fontSize: 14, lineHeight: 1.58, whiteSpace: 'pre-line' }}>
+                      {currentCard.example}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Key Takeaway Tip + dedicated Read Tip button */}
+              {currentCard.keyTakeaway && (
                 <div
                   style={{
-                    marginTop: 20,
+                    marginTop: 18,
                     padding: '14px 16px',
                     borderRadius: 14,
                     background: 'rgba(245, 158, 11, 0.12)',
@@ -370,21 +611,41 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                   }}
                 >
                   <Lightbulb size={20} color="#fbbf24" style={{ flexShrink: 0, marginTop: 2 }} />
-                  <div>
+                  <div style={{ flex: 1 }}>
                     <div
                       style={{
-                        fontSize: 11,
-                        fontWeight: 800,
-                        letterSpacing: '0.07em',
-                        textTransform: 'uppercase',
-                        color: '#fbbf24',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
                         marginBottom: 3,
                       }}
                     >
-                      Dica de ouro
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 800,
+                          letterSpacing: '0.07em',
+                          textTransform: 'uppercase',
+                          color: '#fbbf24',
+                        }}
+                      >
+                        Dica de ouro
+                      </span>
+                      {speech.isSupported() && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 8px', fontSize: 11 }}
+                          onClick={() =>
+                            speech.speak(`Dica de ouro: ${currentCard.keyTakeaway}`, `tip-${stepIndex}`)
+                          }
+                        >
+                          {speakingId === `tip-${stepIndex}` ? '⏹' : '🔊 Ouvir dica'}
+                        </button>
+                      )}
                     </div>
-                    <div style={{ fontSize: 14, lineHeight: 1.5 }}>
-                      {teachings[stepIndex].keyTakeaway}
+                    <div style={{ fontSize: 14, lineHeight: 1.52 }}>
+                      {currentCard.keyTakeaway}
                     </div>
                   </div>
                 </div>
@@ -401,14 +662,14 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
 
           {phase === 'quiz' && currentQuestion && (
             <motion.div
-              key={`q-${currentQuestion.id}`}
+              key={`q-${currentQuestion.id}-${shuffleSeed}`}
               initial={{ opacity: 0, x: 20 }}
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: -20 }}
               className="glass-card card-pad"
               style={{ padding: 26 }}
             >
-              {/* Top row: difficulty + timer */}
+              {/* Top row: difficulty + questionType + timer */}
               <div
                 style={{
                   display: 'flex',
@@ -419,14 +680,29 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                   flexWrap: 'wrap',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                   <span className={`diff-badge ${DIFF_META[currentQuestion.difficulty].className}`}>
                     <Timer size={12} /> {DIFF_META[currentQuestion.difficulty].label} ·{' '}
-                    {DIFF_META[currentQuestion.difficulty].timeLabel}
+                    {formatClock(currentQuestion.timerSeconds)}
                   </span>
+                  {isDissertative && (
+                    <span className="diff-badge diff-dissertativa">
+                      <PenLine size={12} /> Dissertativa
+                    </span>
+                  )}
                   <span style={{ fontSize: 12, color: 'var(--text-muted)', fontWeight: 600 }}>
                     Questão {questionIndex + 1}/{questions.length} · {currentQuestion.pageRef}
                   </span>
+                  {speech.isSupported() && (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ padding: '4px 9px', fontSize: 11 }}
+                      onClick={() => speech.speak(currentQuestion.prompt, `q-${currentQuestion.id}`)}
+                    >
+                      {speakingId === `q-${currentQuestion.id}` ? '⏹' : '🔊 Ler'}
+                    </button>
+                  )}
                 </div>
 
                 {/* Circular Countdown Timer */}
@@ -468,35 +744,78 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                 </div>
               </div>
 
-              <h3 style={{ margin: 0, fontSize: 20, lineHeight: 1.45, fontWeight: 700 }}>
+              <h3 style={{ margin: 0, fontSize: 20, lineHeight: 1.48, fontWeight: 700 }}>
                 {currentQuestion.prompt}
               </h3>
 
-              <div className="option-list">
-                {currentQuestion.options.map((opt, idx) => {
-                  const isCorrectOpt = feedback && idx === feedback.correctIndex;
-                  const isWrongPicked =
-                    feedback && selectedIdx === idx && idx !== feedback.correctIndex;
-                  const cls = isCorrectOpt
-                    ? 'correct'
-                    : isWrongPicked
-                      ? 'wrong'
-                      : selectedIdx === idx
-                        ? 'selected'
-                        : '';
-                  return (
-                    <button
-                      key={idx}
-                      className={`option-btn ${cls}`}
-                      disabled={Boolean(feedback) || submitting}
-                      onClick={() => handleSubmit(idx, false)}
+              {/* Either Dissertative Textarea OR Shuffled Multiple Choice */}
+              {isDissertative ? (
+                <div>
+                  <textarea
+                    className="essay-textarea"
+                    placeholder="Desenvolva sua resposta com suas palavras, citando os conceitos e exemplos aprendidos... (Ctrl+Enter para enviar)"
+                    value={essayText}
+                    disabled={Boolean(feedback) || submitting}
+                    onChange={(e) => setEssayText(e.target.value)}
+                  />
+                  {!feedback && (
+                    <div
+                      style={{
+                        marginTop: 12,
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 12,
+                      }}
                     >
-                      <span className="option-key">{idx + 1}</span>
-                      <span>{opt}</span>
-                    </button>
-                  );
-                })}
-              </div>
+                      <small style={{ color: 'var(--text-muted)' }}>
+                        {essayText.trim().length} caracteres · correção rigorosa pela IA
+                      </small>
+                      <button
+                        className="btn btn-indigo"
+                        disabled={submitting || essayText.trim().length < 5}
+                        onClick={() => handleSubmit(null, false)}
+                      >
+                        {submitting ? (
+                          <>
+                            <Loader2 size={15} className="spin" /> Professor corrigindo...
+                          </>
+                        ) : (
+                          <>
+                            <PenLine size={15} /> Enviar dissertação
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="option-list">
+                  {currentQuestion.displayOptions.map((opt, dIdx) => {
+                    const isCorrectOpt = feedback && dIdx === displayCorrectIdx;
+                    const isWrongPicked =
+                      feedback && selectedDisplayIdx === dIdx && dIdx !== displayCorrectIdx;
+                    const cls = isCorrectOpt
+                      ? 'correct'
+                      : isWrongPicked
+                        ? 'wrong'
+                        : selectedDisplayIdx === dIdx
+                          ? 'selected'
+                          : '';
+                    return (
+                      <button
+                        key={dIdx}
+                        className={`option-btn ${cls}`}
+                        disabled={Boolean(feedback) || submitting}
+                        onClick={() => handleSubmit(dIdx, false)}
+                      >
+                        <span className="option-key">{String.fromCharCode(65 + dIdx)}</span>
+                        <span>{opt}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {/* Feedback Drawer */}
               {feedback && (
@@ -540,17 +859,21 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                         <XCircle color={feedback.isSilly ? '#f97316' : '#fb7185'} size={20} />
                       )}
                       <span>
-                        {feedback.correct
-                          ? feedback.isHard
-                            ? 'Gabaritou uma DIFÍCIL!'
-                            : feedback.isFast
-                              ? 'Acerto relâmpago!'
-                              : 'Resposta correta!'
-                          : feedback.isSilly
-                            ? 'Ops... Erro bobo!'
-                            : feedback.expression === 'timeout'
-                              ? 'Tempo esgotado!'
-                              : 'Resposta incorreta'}
+                        {feedback.dissertative
+                          ? `Nota ${feedback.dissertative.score.toFixed(1)} / 10 — ${
+                              feedback.correct ? 'Aprovado!' : 'Precisa aprofundar'
+                            }`
+                          : feedback.correct
+                            ? feedback.isHard
+                              ? 'Gabaritou uma DIFÍCIL!'
+                              : feedback.isFast
+                                ? 'Acerto relâmpago!'
+                                : 'Resposta correta!'
+                            : feedback.isSilly
+                              ? 'Ops... Erro bobo!'
+                              : feedback.expression === 'timeout'
+                                ? 'Tempo esgotado!'
+                                : 'Resposta incorreta'}
                       </span>
                     </div>
 
@@ -561,42 +884,75 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                     )}
                   </div>
 
-                  <p style={{ margin: '0 0 14px', fontSize: 14, lineHeight: 1.55 }}>
+                  <p style={{ margin: '0 0 10px', fontSize: 14, lineHeight: 1.58 }}>
                     {feedback.explanation}
                   </p>
 
-                  {outOfHearts ? (
-                    <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-                      <button
-                        className="btn btn-primary"
-                        onClick={async () => {
-                          const r = await api.refillHearts();
-                          onStateUpdate(r.state);
-                          handleNext();
-                        }}
-                      >
-                        <RotateCcw size={15} /> Recarregar 5 vidas
-                      </button>
-                      <button
-                        className="btn btn-indigo"
-                        onClick={async () => {
-                          const r = await api.updateProfile({ studyMode: 'free' });
-                          onStateUpdate(r.state);
-                          handleNext();
-                        }}
-                      >
-                        Ativar Estudo Livre ∞
-                      </button>
+                  {feedback.dissertative && (
+                    <div className="rubric-box">
+                      {feedback.dissertative.coveredPoints.length > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <strong style={{ color: '#10b981' }}>✅ Pontos acertados:</strong>
+                          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                            {feedback.dissertative.coveredPoints.map((pt, i) => (
+                              <li key={i}>{pt}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {feedback.dissertative.missingPoints.length > 0 && (
+                        <div style={{ marginBottom: 8 }}>
+                          <strong style={{ color: '#f59e0b' }}>⚠️ Faltou desenvolver:</strong>
+                          <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>
+                            {feedback.dissertative.missingPoints.map((pt, i) => (
+                              <li key={i}>{pt}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      <div style={{ borderTop: '1px solid var(--border)', paddingTop: 8, marginTop: 8 }}>
+                        <strong style={{ color: '#c4b5fd' }}>📘 Resposta modelo (Nota 10):</strong>
+                        <p style={{ margin: '4px 0 0', color: 'var(--text-muted)' }}>
+                          {feedback.dissertative.modelAnswer}
+                        </p>
+                      </div>
                     </div>
-                  ) : (
-                    <button
-                      className={`btn ${feedback.correct ? 'btn-emerald' : 'btn-primary'}`}
-                      onClick={handleNext}
-                    >
-                      {questionIndex + 1 < questions.length ? 'Próxima questão' : 'Concluir lição'}{' '}
-                      <ArrowRight size={16} />
-                    </button>
                   )}
+
+                  <div style={{ marginTop: 14, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    {outOfHearts ? (
+                      <>
+                        <button
+                          className="btn btn-primary"
+                          onClick={async () => {
+                            const r = await api.refillHearts();
+                            onStateUpdate(r.state);
+                            handleNext();
+                          }}
+                        >
+                          <RotateCcw size={15} /> Recarregar 5 vidas
+                        </button>
+                        <button
+                          className="btn btn-indigo"
+                          onClick={async () => {
+                            const r = await api.updateProfile({ studyMode: 'free' });
+                            onStateUpdate(r.state);
+                            handleNext();
+                          }}
+                        >
+                          Ativar Estudo Livre ∞
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className={`btn ${feedback.correct ? 'btn-emerald' : 'btn-primary'}`}
+                        onClick={handleNext}
+                      >
+                        {questionIndex + 1 < questions.length ? 'Próxima questão' : 'Concluir lição'}{' '}
+                        <ArrowRight size={16} />
+                      </button>
+                    )}
+                  </div>
                 </motion.div>
               )}
             </motion.div>
@@ -663,20 +1019,47 @@ export const LessonPlayer: React.FC<LessonPlayerProps> = ({
                 </div>
               </div>
 
-              <button className="btn btn-primary" onClick={onExit}>
-                Voltar para o PATH <ArrowRight size={16} />
-              </button>
+              <div style={{ display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+                <button
+                  className="btn btn-indigo"
+                  disabled={refreshingQuestions}
+                  onClick={handleRefreshQuestions}
+                >
+                  <RefreshCw size={15} /> Refazer com questões inéditas
+                </button>
+                <button
+                  className="btn btn-primary"
+                  onClick={() => {
+                    speech.stop();
+                    onExit();
+                  }}
+                >
+                  Voltar para o PATH <ArrowRight size={16} />
+                </button>
+              </div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Right Side: Live 3D Professor */}
+        {/* Right Side: Live 3D Professor with Lip-Sync TTS */}
         <div className="glass-card card-pad" style={{ position: 'sticky', top: 84 }}>
           <div className="section-label">
             <span>Professor 3D</span>
-            <span style={{ color: 'var(--gold-light)' }}>Ao vivo</span>
+            <span style={{ color: isSpeaking ? '#10b981' : 'var(--gold-light)' }}>
+              {isSpeaking ? 'Falando 🔊' : 'Ao vivo'}
+            </span>
           </div>
-          <Professor3D expression={expression} message={profMessage} height={275} />
+          <Professor3D
+            expression={expression}
+            message={profMessage}
+            height={275}
+            speaking={isSpeaking}
+            onSpeakClick={
+              speech.isSupported()
+                ? () => speech.speak(profMessage, 'prof-bubble')
+                : undefined
+            }
+          />
           <div
             style={{
               marginTop: 12,

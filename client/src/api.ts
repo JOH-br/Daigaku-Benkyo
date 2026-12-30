@@ -76,6 +76,7 @@ export const api = {
     payload: {
       questionId: string;
       selectedIndex: number | null;
+      textAnswer?: string;
       timedOut?: boolean;
       timeSpent: number;
       currentCombo: number;
@@ -86,6 +87,26 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
+
+  refreshLessonQuestions: (courseId: string, lessonId: string, includeDissertative = true) =>
+    request<{ lesson: Course['units'][0]['lessons'][0]; course: Course; modelUsed: string }>(
+      `/api/lessons/${courseId}/${lessonId}/refresh-questions`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ includeDissertative }),
+      },
+    ),
+
+  regenerateUnit: (courseId: string, unitId: string, focusHint?: string) =>
+    request<{ course: Course; state: AppState }>(
+      `/api/courses/${courseId}/units/${unitId}/regenerate`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ focusHint }),
+      },
+    ),
 
   completeLesson: (
     courseId: string,

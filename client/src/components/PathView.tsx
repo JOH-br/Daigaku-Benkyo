@@ -7,6 +7,7 @@ import {
   Loader2,
   Lock,
   Plus,
+  RefreshCw,
   Sparkles,
   Star,
   Swords,
@@ -18,8 +19,10 @@ interface PathViewProps {
   course: Course;
   studyMode: 'free' | 'lives';
   generatingUnit: boolean;
+  regeneratingUnitId: string | null;
   onStartLesson: (lesson: Lesson) => void;
   onGenerateNextUnit: (payload?: { startPage?: number; endPage?: number; focusHint?: string }) => void;
+  onRegenerateUnit: (unitId: string) => void;
   onDeleteCourse: (courseId: string) => void;
 }
 
@@ -29,8 +32,10 @@ export const PathView: React.FC<PathViewProps> = ({
   course,
   studyMode,
   generatingUnit,
+  regeneratingUnitId,
   onStartLesson,
   onGenerateNextUnit,
+  onRegenerateUnit,
   onDeleteCourse,
 }) => {
   const [showCustomRange, setShowCustomRange] = useState(false);
@@ -162,15 +167,45 @@ export const PathView: React.FC<PathViewProps> = ({
                 style={{
                   position: 'relative',
                   zIndex: 1,
-                  padding: '8px 14px',
-                  borderRadius: 14,
-                  background: 'rgba(0,0,0,0.28)',
-                  fontSize: 13,
-                  fontWeight: 800,
-                  whiteSpace: 'nowrap',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-end',
+                  gap: 8,
                 }}
               >
-                {doneCount}/{unit.lessons.length} ✓
+                <div
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 14,
+                    background: 'rgba(0,0,0,0.28)',
+                    fontSize: 13,
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {doneCount}/{unit.lessons.length} ✓
+                </div>
+                <button
+                  className="btn btn-sm"
+                  style={{
+                    background: 'rgba(255,255,255,0.18)',
+                    color: '#fff',
+                    borderColor: 'rgba(255,255,255,0.32)',
+                  }}
+                  disabled={generatingUnit || regeneratingUnitId === unit.id}
+                  onClick={() => onRegenerateUnit(unit.id)}
+                  title="Regerar esta unidade com tabelas, exemplos profundos, alternativas embaralhadas e dissertativas"
+                >
+                  {regeneratingUnitId === unit.id ? (
+                    <>
+                      <Loader2 size={13} className="spin" /> Atualizando...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw size={13} /> Aprofundar / Inéditas
+                    </>
+                  )}
+                </button>
               </div>
             </div>
 
@@ -228,7 +263,10 @@ export const PathView: React.FC<PathViewProps> = ({
                     <div className="node-caption">
                       <strong>{lesson.title}</strong>
                       <small>
-                        {lesson.pageRef} · +{lesson.xpReward} XP · {lesson.questions.length} questões
+                        {lesson.pageRef} · +{lesson.xpReward} XP · {lesson.questions.length} q.
+                        {lesson.questions.some((q) => q.questionType === 'dissertativa')
+                          ? ' · c/ dissertativa'
+                          : ''}
                       </small>
                       {lesson.completed && (
                         <div className="node-stars">
