@@ -7,6 +7,9 @@ server/node_modules/
 dist/
 client/dist/
 build/
+release/
+android/
+src-tauri/target/
 
 # Secrets & Environment
 .env

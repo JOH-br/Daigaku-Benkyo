@@ -1,7 +1,8 @@
 {
   "name": "daigaku-benkyo",
-  "version": "0.1.0",
+  "version": "1.1.2",
   "private": true,
+  "main": "electron/main.cjs",
   "description": "Daigaku no Benkyo (Estudo da Faculdade) — Plataforma gamificada estilo Duolingo para PDFs universitarios com Professor 3D",
   "scripts": {
     "install:all": "npm install && npm --prefix server install && npm --prefix client install",
@@ -9,10 +10,41 @@
     "dev:client": "npm --prefix client run dev",
     "dev": "concurrently -n server,client -c amber,cyan \"npm --prefix server run dev\" \"npm --prefix client run dev\"",
     "build": "npm --prefix client run build",
+    "build:exe": "npm --prefix client run build && electron-builder --win nsis portable",
     "test": "node --test server/tests/rules.test.js",
     "start": "npm --prefix server start"
   },
+  "build": {
+    "appId": "br.com.daigakubenkyo.app",
+    "productName": "Daigaku no Benkyo",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "electron/**/*",
+      "client/dist/**/*",
+      "src-tauri/icons/**/*",
+      "package.json"
+    ],
+    "win": {
+      "icon": "src-tauri/icons/icon.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Daigaku no Benkyo"
+    }
+  },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11",
+    "concurrently": "^9.1.2",
+    "electron": "^45.8.3",
+    "electron-builder": "^26.18.0"
   }
 }
